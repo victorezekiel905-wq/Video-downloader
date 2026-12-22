@@ -1,0 +1,183 @@
+package com.clipfetch.app
+
+import android.content.Context
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Details of a pasted link, shown in the preview card. */
+data class MediaInfo(
+    val isPlaylist: Boolean,
+    val title: String,
+    val uploader: String,
+    val duration: Long,
+    val thumbnail: String,
+    val site: String,
+    val url: String,
+    val heights: List<Int>,
+    val hasVideo: Boolean,
+    val count: Int,
+)
+
+/**
+ * Wraps yt-dlp (1,000+ sites), Python, ffmpeg and QuickJS, all bundled by youtubedl-android
+ * and run on the phone itself, so downloads use the user's own connection.
+ */
+object Engine {
+    private val ready = CompletableDeferred<Unit>()
+    private const val PREFS = "engine"
+    private const val KEY_LAST_UPDATE = "lastUpdateCheck"
+
+    /** Unpacks the engine on first launch (a few seconds), then is instant. */
+    fun init(context: Context) {
+        try {
+            YoutubeDL.getInstance().init(context)
+            FFmpeg.getInstance().init(context)
+            ready.complete(Unit)
+        } catch (e: Throwable) {
+            ready.completeExceptionally(e)
+        }
+    }
+
+    suspend fun awaitReady() = ready.await()
+
+    fun versionLabel(context: Context): String =
+        YoutubeDL.getInstance().version(context) ?: "bundled"
+
+    /** Sites change often; yt-dlp ships fixes every few weeks. Checks at most every 12 hours. */
+    suspend fun updateIfDue(context: Context): String? = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val last = prefs.getLong(KEY_LAST_UPDATE, 0)
+        if (System.currentTimeMillis() - last < 12 * 3600 * 1000L) return@withContext null
+        runCatching {
+            awaitReady()
+            val status = YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+            prefs.edit().putLong(KEY_LAST_UPDATE, System.currentTimeMillis()).apply()
+            if (status == YoutubeDL.UpdateStatus.DONE) versionLabel(context) else null
+        }.getOrNull()
+    }
+
+    suspend fun updateNow(context: Context): String = withContext(Dispatchers.IO) {
+        try {
+            awaitReady()
+            val status = YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putLong(KEY_LAST_UPDATE, System.currentTimeMillis()).apply()
+            if (status == YoutubeDL.UpdateStatus.DONE) "Engine updated to ${versionLabel(context)}"
+            else "Engine is up to date (${versionLabel(context)})"
+        } catch (e: Exception) {
+            "Could not check for updates. Check your internet connection."
+        }
+    }
+
+    suspend fun fetchInfo(url: String): Result<MediaInfo> = withContext(Dispatchers.IO) {
+        try {
+            awaitReady()
+            val request = YoutubeDLRequest(url)
+                .addOption("-J")
+                .addOption("--flat-playlist")
+                .addOption("--no-playlist")
+                .addOption("--no-warnings")
+            val response = YoutubeDL.getInstance().execute(request, null, null)
+            Result.success(parse(JSONObject(response.out), url))
+        } catch (e: YoutubeDLException) {
+            Result.failure(Exception(friendlyError(e.message)))
+        } catch (e: Exception) {
+            Result.failure(Exception(friendlyError(e.message)))
+        }
+    }
+
+    private fun parse(d: JSONObject, fallbackUrl: String): MediaInfo {
+        val site = siteName(d.optString("extractor_key", d.optString("extractor", "")))
+        if (d.optString("_type") == "playlist") {
+            val entries = d.optJSONArray("entries") ?: JSONArray()
+            var thumb = bestThumb(d)
+            if (thumb.isEmpty()) {
+                for (i in 0 until entries.length()) {
+                    val e = entries.optJSONObject(i) ?: continue
+                    thumb = bestThumb(e)
+                    if (thumb.isNotEmpty()) break
+                }
+            }
+            return MediaInfo(
+                isPlaylist = true,
+                title = d.optString("title").ifEmpty { "Playlist" },
+                uploader = d.optString("uploader").ifEmpty { d.optString("channel") },
+                duration = 0,
+                thumbnail = thumb,
+                site = site,
+                url = d.optString("webpage_url").ifEmpty { fallbackUrl },
+                heights = emptyList(),
+                hasVideo = true,
+                count = d.optInt("playlist_count", entries.length()),
+            )
+        }
+
+        val formats = d.optJSONArray("formats") ?: JSONArray()
+        val heights = sortedSetOf<Int>(compareByDescending { it })
+        var anyVideo = false
+        for (i in 0 until formats.length()) {
+            val f = formats.optJSONObject(i) ?: continue
+            val vcodec = f.optString("vcodec", "")
+            if (vcodec != "none") anyVideo = true
+            val h = f.optInt("height", 0)
+            if (h > 0 && vcodec != "none") heights.add(h)
+        }
+        val topV = d.optString("vcodec", "")
+        return MediaInfo(
+            isPlaylist = false,
+            title = d.optString("title").ifEmpty { d.optString("id", "Video") },
+            uploader = listOf("uploader", "channel", "uploader_id").map { d.optString(it) }.firstOrNull { it.isNotEmpty() && it != "null" } ?: "",
+            duration = d.optDouble("duration", 0.0).toLong(),
+            thumbnail = bestThumb(d),
+            site = site,
+            url = d.optString("webpage_url").ifEmpty { fallbackUrl },
+            heights = heights.toList(),
+            hasVideo = heights.isNotEmpty() || (topV != "none" && anyVideo),
+            count = 1,
+        )
+    }
+
+    private fun bestThumb(d: JSONObject): String {
+        val t = d.optString("thumbnail", "")
+        if (t.startsWith("http")) return t
+        val arr = d.optJSONArray("thumbnails") ?: return ""
+        for (i in arr.length() - 1 downTo 0) {
+            val u = arr.optJSONObject(i)?.optString("url", "") ?: ""
+            if (u.startsWith("http")) return u
+        }
+        return ""
+    }
+
+    fun siteName(key: String): String = when (key) {
+        "Youtube", "YoutubeTab" -> "YouTube"
+        "Twitter" -> "X"
+        "Soundcloud" -> "SoundCloud"
+        else -> key.removeSuffix("Tab").removeSuffix("Playlist").removeSuffix("User")
+    }
+
+    /** Turns yt-dlp's technical errors into messages a normal user understands. */
+    fun friendlyError(raw: String?): String {
+        val s = raw ?: ""
+        val rules = listOf(
+            Regex("Unsupported URL", RegexOption.IGNORE_CASE) to "This link isn't supported. Check that you copied the full video link.",
+            Regex("Private video|This video is private|login required|requires authentication", RegexOption.IGNORE_CASE) to "This video is private or needs a login, so it can't be downloaded.",
+            Regex("confirm you.?re not a bot|Sign in to confirm", RegexOption.IGNORE_CASE) to "The site is temporarily limiting downloads. Wait a few minutes and try again.",
+            Regex("Video unavailable|has been removed|not available|HTTP Error 404", RegexOption.IGNORE_CASE) to "This video is unavailable or has been removed.",
+            Regex("not available in your country|geo.?restrict", RegexOption.IGNORE_CASE) to "This video isn't available in your country.",
+            Regex("DRM", RegexOption.IGNORE_CASE) to "This video is copy-protected (DRM) and can't be downloaded.",
+            Regex("Unable to download webpage|Failed to resolve|timed out|Network is unreachable|No address associated", RegexOption.IGNORE_CASE) to "Network problem. Check your internet connection and try again.",
+            Regex("No space left", RegexOption.IGNORE_CASE) to "Your phone is out of storage space.",
+        )
+        for ((re, msg) in rules) if (re.containsMatchIn(s)) return msg
+        val line = s.lines().lastOrNull { it.startsWith("ERROR:") }
+        return line?.removePrefix("ERROR:")?.trim()?.replace(Regex("^\\[[^]]+]\\s*"), "")
+            ?: "Something went wrong. Please try again."
+    }
+}

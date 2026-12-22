@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Android 9 and older: finished files in the public Download/ClipFetch folder. -->
+    <external-path name="downloads" path="Download/" />
+</paths>

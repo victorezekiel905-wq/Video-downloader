@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ClipFetch</string>
+
+    <color name="brand">#4F46E5</color>
+    <color name="brand_on">#FFFFFF</color>
+    <color name="brand_container">#E0E7FF</color>
+    <color name="brand_on_container">#1E1B4B</color>
+    <color name="launcher_bg">#4F46E5</color>
+
+    <style name="Theme.ClipFetch" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/brand</item>
+        <item name="colorOnPrimary">@color/brand_on</item>
+        <item name="colorPrimaryContainer">@color/brand_container</item>
+        <item name="colorOnPrimaryContainer">@color/brand_on_container</item>
+        <item name="colorSecondaryContainer">@color/brand_container</item>
+        <item name="colorOnSecondaryContainer">@color/brand_on_container</item>
+        <item name="android:statusBarColor">?android:attr/colorBackground</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

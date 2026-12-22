@@ -1,0 +1,29 @@
+{
+  "name": "clipfetch",
+  "productName": "ClipFetch",
+  "version": "0.1.0",
+  "description": "Download videos and audio from 1,000+ sites",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "author": "ClipFetch",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.clipfetch.app",
+    "productName": "ClipFetch",
+    "files": ["src/**/*", "package.json"],
+    "extraResources": [{ "from": "bin", "to": "bin" }],
+    "win": { "target": "nsis" },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false
+    }
+  }
+}

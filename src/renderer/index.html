@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'">
+  <title>ClipFetch</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="currentColor"/>
+        <path d="M16 8v11m0 0-4.5-4.5M16 19l4.5-4.5M9.5 23.5h13" stroke="#fff" stroke-width="2.6"
+              fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>ClipFetch</span>
+    </div>
+    <div class="top-actions">
+      <button class="ghost" id="openFolderBtn" title="Open download folder">Open folder</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Download videos &amp; audio</h1>
+      <p class="sub">YouTube, TikTok, Instagram, Facebook, X, Vimeo, SoundCloud and 1,000+ more sites.</p>
+
+      <form id="urlForm" class="url-bar" autocomplete="off">
+        <input id="urlInput" type="text" placeholder="Paste a video link here…" spellcheck="false" aria-label="Video link">
+        <button type="button" class="ghost" id="pasteBtn">Paste</button>
+        <button type="submit" class="primary" id="fetchBtn">Get video</button>
+      </form>
+      <p class="hint" id="hint"></p>
+    </section>
+
+    <section id="preview" class="card preview hidden" aria-live="polite">
+      <div class="thumb-wrap">
+        <img id="pvThumb" alt="" referrerpolicy="no-referrer">
+        <span id="pvDuration" class="duration"></span>
+      </div>
+      <div class="pv-body">
+        <div class="pv-meta"><span id="pvSite" class="badge"></span><span id="pvUploader"></span></div>
+        <h2 id="pvTitle"></h2>
+
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab active" data-kind="video" role="tab">Video (MP4)</button>
+          <button type="button" class="tab" data-kind="audio" role="tab">Audio (MP3)</button>
+        </div>
+
+        <div class="options">
+          <label id="qualityWrap">
+            <span>Quality</span>
+            <select id="quality"></select>
+          </label>
+          <label id="playlistWrap" class="check hidden">
+            <input type="checkbox" id="playlistAll" checked>
+            <span id="playlistLabel">Download the whole playlist</span>
+          </label>
+          <button type="button" class="primary big" id="downloadBtn">Download</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="downloads">
+      <div class="section-head">
+        <h3>Downloads</h3>
+        <button class="link" id="clearBtn">Clear history</button>
+      </div>
+      <ul id="dlList" class="dl-list"></ul>
+      <p id="emptyState" class="empty">Your downloads will appear here.</p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="folder">
+      <span class="muted">Saving to</span>
+      <span id="folderPath" class="path"></span>
+      <button class="link" id="changeFolderBtn">Change</button>
+    </div>
+    <div class="engine">
+      <span class="muted">Engine</span>
+      <span id="engineVersion"></span>
+      <button class="link" id="updateBtn">Check for updates</button>
+    </div>
+    <p class="legal">Only download content you own or have permission to use. Respect creators and copyright.</p>
+  </footer>
+
+  <div id="toast" class="toast" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>

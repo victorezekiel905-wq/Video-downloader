@@ -1,0 +1,25 @@
+# Dependencies & build output
+node_modules/
+dist/
+release/
+
+# Engine binaries (downloaded by scripts/setup.ps1; ffmpeg is over GitHub's 100 MB limit)
+bin/*.exe
+
+# Android build output & local config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# SECRETS: Android signing key and its passwords. Never commit these.
+android/keystore.properties
+*.jks
+*.keystore
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
