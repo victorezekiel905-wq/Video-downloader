@@ -86,7 +86,7 @@ a { color: inherit; }
 .mock-lines { flex: 1; display: grid; gap: 8px; align-content: start; }
 .mock-lines i { display: block; height: 10px; border-radius: 5px; background: var(--border); }
 .mock-pills { display: flex; gap: 6px; margin-top: 4px; }
-.mock-pills em { font-style: normal; font-size: 12px; padding: 4px 10px; border-radius: 8px; background: var(--bg-2); color: var(--muted); }
+.mock-pills em { white-space: nowrap; font-style: normal; font-size: 12px; padding: 4px 10px; border-radius: 8px; background: var(--bg-2); color: var(--muted); }
 .mock-pills em.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .mock-progress { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
 .mock-progress span { display: block; height: 100%; width: 64%; background: var(--accent); border-radius: inherit; }
@@ -116,6 +116,9 @@ section h2 { font-size: clamp(24px, 3.5vw, 34px); letter-spacing: -0.01em; text-
 .footer p { max-width: 640px; margin: 0 auto 8px; }
 
 @media (max-width: 640px) {
+  .wide-only { display: none; }
+  .mock-input span { overflow: hidden; text-overflow: ellipsis; }
+  .mock-input b { flex: none; }
   .nav nav { display: none; }
   .btn { width: 100%; }
   .mock-thumb { width: 96px; }

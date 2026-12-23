@@ -132,9 +132,11 @@ class DownloadService : Service() {
                 .addOption("--audio-format", "mp3").addOption("--audio-quality", "0")
                 .addOption("--embed-thumbnail").addOption("--embed-metadata")
         } else {
-            // MP4/M4A plays everywhere: Gallery, WhatsApp, Status.
-            val sort = if (item.quality > 0) "res:${item.quality},ext:mp4:m4a" else "ext:mp4:m4a"
-            r.addOption("-S", sort).addOption("--merge-output-format", "mp4").addOption("--embed-metadata")
+            // Cap by real height (what the quality menu shows), so portrait videos get what was chosen.
+            val q = item.quality
+            if (q > 0) r.addOption("-f", "bv*[height<=$q]+ba/b[height<=$q]/bv*+ba/b")
+            // Highest resolution first; among equals prefer MP4/M4A (plays in Gallery, WhatsApp, Status).
+            r.addOption("-S", "res,ext:mp4:m4a").addOption("--merge-output-format", "mp4").addOption("--embed-metadata")
         }
         return r
     }

@@ -21,7 +21,8 @@ const jobs = new Map(); // id -> { proc, cancelled }
 // ---------- persistence ----------
 
 function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  // Strip a UTF-8 BOM (added by Notepad/PowerShell) so the file still parses.
+  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return fallback; }
 }
 function writeJson(file, data) {
   try { fs.writeFileSync(file, JSON.stringify(data, null, 2)); } catch (e) { console.error(e); }
@@ -74,10 +75,11 @@ function friendlyError(stderr) {
   const s = String(stderr || '');
   const rules = [
     [/Unsupported URL/i, "This link isn't supported. Check that you copied the full video link."],
-    [/Private video|This video is private|login required|requires authentication|account/i,
-      'This video is private or needs a login, so it can\'t be downloaded.'],
+    // Must come before the login rule: this message also mentions --cookies.
     [/confirm you.?re not a bot|Sign in to confirm/i,
       'The site is temporarily limiting downloads. Wait a few minutes and try again.'],
+    [/Private video|This video is private|login required|requires authentication|authentication is required|logged.in|--cookies|account/i,
+      'This video is private, or the site requires you to be logged in to download it. That isn\'t supported yet.'],
     [/Video unavailable|has been removed|not available|404/i, 'This video is unavailable or has been removed.'],
     [/geo|not available in your country/i, "This video isn't available in your country."],
     [/DRM/i, "This video is copy-protected (DRM) and can't be downloaded."],
@@ -236,8 +238,10 @@ function startDownload(opts) {
       '--embed-thumbnail', '--embed-metadata');
   } else {
     const q = Number(opts.quality) || 0;
-    // Prefer MP4/M4A so files play everywhere (Windows player, phones, WhatsApp).
-    args.push('-S', q ? `res:${q},ext:mp4:m4a` : 'ext:mp4:m4a', '--merge-output-format', 'mp4', '--embed-metadata');
+    // Cap by real height (what the quality menu shows), so portrait videos get what was chosen.
+    if (q) args.push('-f', `bv*[height<=${q}]+ba/b[height<=${q}]/bv*+ba/b`);
+    // Highest resolution first; among equals prefer MP4/M4A so files play everywhere.
+    args.push('-S', 'res,ext:mp4:m4a', '--merge-output-format', 'mp4', '--embed-metadata');
   }
   args.push('--', opts.url);
 
@@ -345,6 +349,9 @@ function createWindow() {
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
+
+// Automated tests run with a separate data folder so they never touch real settings/history.
+if (process.env.CLIPFETCH_USER_DATA) app.setPath('userData', process.env.CLIPFETCH_USER_DATA);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();

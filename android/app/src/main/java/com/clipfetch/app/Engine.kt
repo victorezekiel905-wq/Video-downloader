@@ -167,8 +167,9 @@ object Engine {
         val s = raw ?: ""
         val rules = listOf(
             Regex("Unsupported URL", RegexOption.IGNORE_CASE) to "This link isn't supported. Check that you copied the full video link.",
-            Regex("Private video|This video is private|login required|requires authentication", RegexOption.IGNORE_CASE) to "This video is private or needs a login, so it can't be downloaded.",
+            // Must come before the login rule: this message also mentions --cookies.
             Regex("confirm you.?re not a bot|Sign in to confirm", RegexOption.IGNORE_CASE) to "The site is temporarily limiting downloads. Wait a few minutes and try again.",
+            Regex("Private video|This video is private|login required|requires authentication|authentication is required|logged.in|--cookies", RegexOption.IGNORE_CASE) to "This video is private, or the site requires you to be logged in to download it. That isn't supported yet.",
             Regex("Video unavailable|has been removed|not available|HTTP Error 404", RegexOption.IGNORE_CASE) to "This video is unavailable or has been removed.",
             Regex("not available in your country|geo.?restrict", RegexOption.IGNORE_CASE) to "This video isn't available in your country.",
             Regex("DRM", RegexOption.IGNORE_CASE) to "This video is copy-protected (DRM) and can't be downloaded.",
