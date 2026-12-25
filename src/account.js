@@ -1,0 +1,431 @@
+// Swift Cipher account: device fingerprint, email + password sign-in, free-download counter and
+// subscription checks. All decisions are made by the server (Supabase), so reinstalling the
+// app or editing local files can't reset the free downloads.
+
+const crypto = require('crypto');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
+const { app, safeStorage } = require('electron');
+const INSTALLED = require('./installed');
+const config = { ...require('./config') };
+
+// Developer-only: point at a local test server (ignored in installed copies, even if the .exe is renamed).
+if (!INSTALLED && process.env.SWIFTCIPHER_TEST_SERVER) {
+  config.SUPABASE_URL = process.env.SWIFTCIPHER_TEST_SERVER;
+  config.SUPABASE_ANON_KEY = 'sb_publishable_swiftcipher_test';   // behaves like a new-style key
+}
+
+const configured = !/YOUR-/.test(config.SUPABASE_URL + config.SUPABASE_ANON_KEY);
+
+class AccountError extends Error {
+  constructor(message, code, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
+}
+
+// ---------- device fingerprint ----------
+
+function sha(s) { return crypto.createHash('sha256').update(`swiftcipher:${s}`).digest('hex'); }
+
+function machineGuid() {
+  return new Promise((resolve) => {
+    execFile('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
+      { windowsHide: true }, (err, out) => {
+        const m = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(out || '');
+        resolve(m ? m[1].toLowerCase() : null);
+      });
+  });
+}
+
+// The computer's main network card MAC address (skips virtual adapters: VPN, Hyper-V, VMs, WSL).
+function primaryMac() {
+  const skip = /virtual|vmware|vbox|hyper-v|vethernet|loopback|bluetooth|tap|tun|wsl|docker|npcap|zerotier|tailscale/i;
+  const cards = [];
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    if (skip.test(name)) continue;
+    for (const a of addrs || []) {
+      if (a.internal || !a.mac || a.mac === '00:00:00:00:00:00') continue;
+      cards.push({ name, mac: a.mac.toUpperCase() });
+    }
+  }
+  const preferred = cards.filter((c) => /ethernet|wi-?fi|wlan|wireless/i.test(c.name));
+  const list = (preferred.length ? preferred : cards).sort((a, b) => a.name.localeCompare(b.name));
+  return list.length ? list[0].mac : null;
+}
+
+// The motherboard's SMBIOS UUID: burned into the hardware, so it survives reinstalling Windows,
+// changing the MAC address and wiping the registry.
+function hardwareUuid() {
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '(Get-CimInstance -ClassName Win32_ComputerSystemProduct).UUID'],
+    { windowsHide: true, timeout: 15000 }, (err, out) => {
+      const u = String(out || '').trim().toUpperCase();
+      // Ignore placeholder values some cheap motherboards ship with.
+      const bogus = !/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(u)
+        || /^([0F-])+$/.test(u) || u === '03000200-0400-0500-0006-000700080009';
+      resolve(bogus ? null : u);
+    });
+  });
+}
+
+async function getDevice() {
+  const [guid, hw] = await Promise.all([machineGuid(), hardwareUuid()]);
+  const mac = primaryMac();
+  // The Windows machine ID is the anchor; the MAC address and the hardware ID are registered too,
+  // so the same computer is recognised if any one of them changes.
+  const anchor = guid || hw || mac || os.hostname();
+  return {
+    id: sha(`win:${anchor}`),
+    macHash: mac ? sha(`mac:${mac}`) : null,
+    hwHash: hw ? sha(`hw:${hw}`) : null,
+    label: `${os.hostname()} (Windows)`,
+  };
+}
+
+const takenMessage = (email) =>
+  `This computer is already registered to ${email}, and its free downloads have been used by that account. ` +
+  'Please sign in with that email. Using another email on this computer is not allowed.';
+
+// ---------- account ----------
+
+class Account {
+  constructor(dataDir) {
+    this.file = path.join(dataDir, 'session.bin');
+    this.session = null;
+    this.device = null;
+    this.status = null;
+    this.configured = configured;
+  }
+
+  async init() {
+    this.device = await getDevice();
+    this.session = this.loadSession();
+  }
+
+  get signedIn() { return !!this.session?.refresh_token; }
+
+  // Every status change is reported (main.js uses it to stop Premium downloads the moment Premium ends).
+  get status() { return this._status; }
+  set status(v) { this._status = v; if (this.onStatus) this.onStatus(v); }
+
+  // Sessions are encrypted with Windows' per-user key (DPAPI) when available.
+  loadSession() {
+    try {
+      const raw = fs.readFileSync(this.file);
+      const text = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(raw) : raw.toString('utf8');
+      return JSON.parse(text);
+    } catch { return null; }
+  }
+
+  saveSession(s) {
+    // Time the token by this computer's own clock (expires_in), so a PC clock that is wrong
+    // doesn't make a fresh token look expired, or an expired one look fresh.
+    if (s && Number(s.expires_in) > 0) s = { ...s, expires_at: Math.floor(Date.now() / 1000) + Number(s.expires_in) };
+    this.session = s;
+    try {
+      if (!s) { fs.rmSync(this.file, { force: true }); return; }
+      const text = JSON.stringify(s);
+      fs.writeFileSync(this.file, safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(text) : text);
+    } catch (e) { console.error(e); }
+  }
+
+  async request(p, { method = 'POST', body, auth = true, retried = false } = {}) {
+    if (!configured) throw new AccountError('The Swift Cipher account server is not set up yet.', 'not_configured');
+    const headers = { apikey: config.SUPABASE_ANON_KEY, 'Content-Type': 'application/json' };
+    if (auth) {
+      await this.ensureFreshToken();
+      headers.Authorization = `Bearer ${this.session.access_token}`;
+    } else if (isJwt(config.SUPABASE_ANON_KEY)) {
+      // Only the legacy "anon" key (a JWT) may also go in Authorization. New publishable keys
+      // (sb_publishable_...) are rejected there, so before sign-in they go in apikey only.
+      headers.Authorization = `Bearer ${config.SUPABASE_ANON_KEY}`;
+    }
+    let res;
+    try {
+      res = await fetch(config.SUPABASE_URL + p, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    } catch {
+      throw new AccountError("Can't reach the Swift Cipher server. Check your internet connection.", 'network');
+    }
+    const text = await res.text();
+    let data, isJson = true;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; isJson = false; }
+    // The server always answers in JSON. Anything else (e.g. a hotel/airport Wi-Fi login page) is not it.
+    if (res.ok && !isJson) {
+      throw new AccountError("Can't reach the Swift Cipher server. Check your internet connection.", 'network');
+    }
+    if (res.status === 401 && auth) {
+      // The server turned the token down early: get a new one and try once more before signing out.
+      if (!retried && this.session) {
+        this.session = { ...this.session, expires_at: 0 };
+        return this.request(p, { method, body, auth, retried: true });
+      }
+      this.saveSession(null);
+      throw new AccountError('Your session has expired. Please sign in again.', 'signed_out');
+    }
+    if (!res.ok) {
+      const msg = data?.msg || data?.message || data?.error_description || data?.error || `Server error (${res.status})`;
+      // Supabase's machine-readable reason, e.g. "invalid_credentials" or "user_already_exists".
+      const reason = data?.error_code || (typeof data?.code === 'string' ? data.code : undefined);
+      throw new AccountError(String(msg), 'server', { status: res.status, reason });
+    }
+    return data;
+  }
+
+  ensureFreshToken() {
+    if (!this.session) return Promise.reject(new AccountError('Please sign in first.', 'signed_out'));
+    const expiresAt = (this.session.expires_at || 0) * 1000;
+    if (expiresAt - Date.now() > 60_000) return Promise.resolve();
+    // One renewal at a time: each refresh token works only once.
+    if (!this._renewing) this._renewing = this.renewToken().finally(() => { this._renewing = null; });
+    return this._renewing;
+  }
+
+  async renewToken() {
+    const refreshToken = this.session?.refresh_token;
+    if (!refreshToken) throw new AccountError('Please sign in first.', 'signed_out');
+    let res;
+    try {
+      res = await fetch(`${config.SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: config.SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+    } catch {
+      throw new AccountError("Can't reach the Swift Cipher server. Check your internet connection.", 'network');
+    }
+    if (res.status === 400 || res.status === 401 || res.status === 403) {
+      // The sign-in itself is no longer valid (signed out elsewhere, or removed by the server).
+      this.saveSession(null);
+      throw new AccountError('Your session has expired. Please sign in again.', 'signed_out');
+    }
+    if (!res.ok) {
+      // Server busy or down: keep the sign-in and let the user try again.
+      throw new AccountError(`The Swift Cipher server is busy (${res.status}). Please try again in a moment.`, 'server', { status: res.status });
+    }
+    let session = null;
+    try { session = await res.json(); } catch {}
+    // Not a real answer from the server (e.g. a Wi-Fi login page): keep the sign-in, report a network problem.
+    if (!session?.access_token || !session?.refresh_token) {
+      throw new AccountError("Can't reach the Swift Cipher server. Check your internet connection.", 'network');
+    }
+    this.saveSession(session);
+  }
+
+  rpc(fn, args, auth = true) { return this.request(`/rest/v1/rpc/${fn}`, { body: args, auth }); }
+
+  /** Is this computer already registered? Returns { registered, email (masked) }. */
+  ownerHint() {
+    return this.rpc('device_owner_hint', { p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash }, false);
+  }
+
+  /** Refuses at once if this computer already belongs to a different email. */
+  async checkDevice(email) {
+    const hint = await this.ownerHint();
+    if (hint?.registered && hint.email !== maskEmail(email)) {
+      throw new AccountError(takenMessage(hint.email), 'device_taken', { registeredEmail: hint.email });
+    }
+  }
+
+  /** New account: email + password. No email code: the person is signed in straight away. */
+  async signUp(email, password) {
+    email = cleanEmail(email);
+    checkNewPassword(password);
+    await this.checkDevice(email);
+    let session;
+    try {
+      session = await this.request('/auth/v1/signup', { body: { email, password }, auth: false });
+    } catch (e) {
+      if (e.reason === 'user_already_exists' || /already (registered|exists)/i.test(e.message)) {
+        throw new AccountError('This email already has a Swift Cipher account. Sign in instead.', 'email_taken');
+      }
+      throw authError(e);
+    }
+    // No session means "Confirm email" is still switched on in Supabase (see SETUP-PAYMENTS.md).
+    if (!session?.access_token) throw new AccountError(NOT_OPEN, 'confirm_email_on');
+    return this.finishSignIn(session);
+  }
+
+  /** Existing account: email + password. */
+  async signIn(email, password) {
+    email = cleanEmail(email);
+    if (!password) throw new AccountError('Enter your password.', 'bad_password');
+    await this.checkDevice(email);
+    let session;
+    try {
+      session = await this.request('/auth/v1/token?grant_type=password', { body: { email, password }, auth: false });
+    } catch (e) {
+      throw authError(e);
+    }
+    return this.finishSignIn(session);
+  }
+
+  /**
+   * Forgotten password: sets a new one, but only on a computer that is registered to that
+   * email (anywhere else, Swift Cipher support resets it from the admin panel).
+   */
+  async resetPassword(email, password) {
+    email = cleanEmail(email);
+    checkNewPassword(password);
+    const r = await this.rpc('reset_password_on_device', { p_email: email, p_device_id: this.device.id, p_new_password: password }, false);
+    if (!r?.ok) throw new AccountError(r?.message || 'Could not change the password.', r?.error || 'reset_failed');
+    return this.signIn(email, password);
+  }
+
+  /** Keeps the sign-in and ties this computer to the account. */
+  async finishSignIn(session) {
+    this.saveSession(session);
+    const r = await this.rpc('register_device', {
+      p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash, p_platform: 'windows', p_label: this.device.label,
+    });
+    if (!r.ok) {
+      await this.signOut();
+      if (r.error === 'too_many_devices') throw new AccountError(r.message, 'too_many_devices');
+      throw new AccountError(takenMessage(r.registered_email), 'device_taken', { registeredEmail: r.registered_email });
+    }
+    this.status = r;
+    return r;
+  }
+
+  async refreshStatus() {
+    if (!this.signedIn) { this.status = null; return null; }
+    const r = await this.rpc('get_status', { p_device_id: this.device.id });
+    if (!r.ok && r.error === 'device_not_registered') {
+      // Re-bind (e.g. after the database was reset) — still refuses if another account owns it.
+      const reg = await this.rpc('register_device', {
+        p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash, p_platform: 'windows', p_label: this.device.label,
+      });
+      if (!reg.ok) {
+        await this.signOut();
+        if (reg.error === 'too_many_devices') throw new AccountError(reg.message, 'too_many_devices');
+        throw new AccountError(takenMessage(reg.registered_email), 'device_taken');
+      }
+      this.status = reg;
+      return reg;
+    }
+    this.status = r;
+    return r;
+  }
+
+  /** Uses one download. Returns { ok, use_id } or { ok:false, error:'limit_reached' }. */
+  async consume(kind, url, units = 1) {
+    const r = await this.rpc('consume_use', { p_device_id: this.device.id, p_kind: kind, p_url: url, p_units: units });
+    if (r.email) this.status = r;
+    return r;
+  }
+
+  async refund(useId) {
+    try {
+      const r = await this.rpc('refund_use', { p_use_id: useId });
+      if (r.email) this.status = r;
+    } catch (e) { console.error('refund failed', e.message); }
+  }
+
+  /** The user's country from Windows' region setting (e.g. "NG"). Decides naira vs US dollars. */
+  country() {
+    try { return (app.getLocaleCountryCode() || '').toUpperCase(); } catch { return ''; }
+  }
+
+  /** { currency, amount, label } for this user, e.g. NGN 1499 "₦1,499" or USD 1.07 "$1.07". */
+  price() {
+    const currency = this.country() === 'NG' ? 'NGN' : 'USD';
+    const prices = this.status?.prices || config.PRICES;
+    const amount = Number(prices[currency] ?? config.PRICES[currency]);
+    const label = currency === 'NGN'
+      ? `₦${amount.toLocaleString('en-NG', { maximumFractionDigits: 0 })}`
+      : `$${amount.toFixed(2)}`;
+    return { currency, amount, label };
+  }
+
+  /** Creates a Flutterwave checkout and returns its link. */
+  async createPayment() {
+    const r = await this.request('/functions/v1/create-payment', {
+      body: { device_id: this.device.id, country: this.country() },
+    });
+    if (!r?.link) throw new AccountError('Could not start the payment. Please try again.', 'payment');
+    return r.link;
+  }
+
+  // ---------- admin (the server refuses these for non-admins) ----------
+
+  get isAdmin() { return !!this.status?.is_admin; }
+
+  adminList(search) {
+    return this.rpc('admin_list_accounts', { p_search: String(search || '').trim().slice(0, 100), p_limit: 200 });
+  }
+
+  /** Gives a customer a new password (they forgot it and can't use their registered device). */
+  async adminSetPassword(email, password) {
+    checkNewPassword(password);
+    const r = await this.rpc('admin_set_password', { p_email: String(email || '').trim().toLowerCase(), p_new_password: password });
+    if (!r.ok) throw new AccountError(r.message || 'Could not set that password.', r.error || 'admin');
+    return r;
+  }
+
+  async adminUpdate(email, action, days) {
+    const allowed = ['grant_days', 'unlimited_on', 'unlimited_off', 'stop', 'resume', 'release_devices'];
+    if (!allowed.includes(action)) throw new AccountError('Unknown action.', 'bad_action');
+    const r = await this.rpc('admin_update_account', { p_email: email, p_action: action, p_days: Number(days) || 30 });
+    if (!r.ok) throw new AccountError(r.message || 'Could not update that account.', r.error || 'admin');
+    return r;
+  }
+
+  async signOut() {
+    try { if (this.session) await this.request('/auth/v1/logout', { body: {} }); } catch {}
+    this.saveSession(null);
+    this.status = null;
+  }
+
+  publicState() {
+    return {
+      configured,
+      signedIn: this.signedIn,
+      email: this.session?.user?.email || this.status?.email || '',
+      status: this.status,
+      price: this.price(),
+      freeLimit: config.FREE_DOWNLOADS,
+    };
+  }
+}
+
+const NOT_OPEN = 'Sign-up is not open yet. Please try again later or contact Swift Cipher support.';
+const MIN_PASSWORD = 6;   // Supabase's default minimum
+
+function cleanEmail(email) {
+  email = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AccountError('Enter a valid email address.', 'bad_email');
+  return email;
+}
+
+function checkNewPassword(password) {
+  if (String(password || '').length < MIN_PASSWORD) {
+    throw new AccountError(`Choose a password with at least ${MIN_PASSWORD} characters.`, 'weak_password');
+  }
+}
+
+/** Plain-language messages for Supabase sign-in / sign-up errors. */
+function authError(e) {
+  if (e.code !== 'server') return e;                       // network problems keep their own message
+  if (e.reason === 'invalid_credentials' || /invalid login credentials/i.test(e.message)) {
+    return new AccountError('Wrong email or password.', 'bad_login');
+  }
+  if (e.reason === 'email_not_confirmed' || /not confirmed/i.test(e.message)) return new AccountError(NOT_OPEN, 'confirm_email_on');
+  if (e.reason === 'signup_disabled' || /signups not allowed/i.test(e.message)) return new AccountError(NOT_OPEN, 'signup_disabled');
+  if (e.reason === 'weak_password' || /password should/i.test(e.message)) return new AccountError(e.message, 'weak_password');
+  if (e.reason === 'email_address_invalid' || /email address .* is invalid/i.test(e.message)) {
+    return new AccountError("That email address isn't accepted. Please use your real email address.", 'bad_email');
+  }
+  if (e.status === 429) return new AccountError('Too many attempts. Please wait a few minutes and try again.', 'rate_limited');
+  return e;
+}
+
+function isJwt(key) {
+  return /^eyJ[\w-]*\.[\w-]+\.[\w-]+$/.test(String(key || ''));
+}
+
+function maskEmail(e) {
+  const [name, domain] = String(e).split('@');
+  return name && domain ? `${name[0]}***@${domain}` : '***';
+}
+
+module.exports = { Account, AccountError };

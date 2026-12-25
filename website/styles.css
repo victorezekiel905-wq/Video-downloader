@@ -114,6 +114,8 @@ section h2 { font-size: clamp(24px, 3.5vw, 34px); letter-spacing: -0.01em; text-
 
 .footer { padding-top: 48px; padding-bottom: 40px; text-align: center; font-size: 14px; color: var(--muted); }
 .footer p { max-width: 640px; margin: 0 auto 8px; }
+.footer .owner { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--border, rgba(127,127,127,.25)); }
+.footer .owner strong { color: var(--text, inherit); font-weight: 600; }
 
 @media (max-width: 640px) {
   .wide-only { display: none; }

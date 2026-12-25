@@ -1,0 +1,24 @@
+# Supabase CLI settings for the Swift Cipher backend.
+# Run CLI commands from the backend/ folder:  npx supabase <command>
+
+project_id = "swiftcipher"
+
+[auth]
+# Sign-in uses email + password, and new accounts open straight away (no email code, "Confirm email" off).
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false
+
+# Flutterwave and the user's browser call these without a Supabase login.
+[functions.flutterwave-webhook]
+verify_jwt = false
+
+[functions.payment-return]
+verify_jwt = false
+
+# create-payment checks the user's sign-in itself (supabase.auth.getUser) and refuses anyone not
+# signed in. The gateway check is off so it behaves the same with Supabase's new and legacy API keys.
+[functions.create-payment]
+verify_jwt = false

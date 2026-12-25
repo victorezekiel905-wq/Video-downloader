@@ -1,0 +1,190 @@
+# Swift Cipher: accounts and payments setup
+
+How the system works:
+
+- A user creates an account with their **email and a password** and goes straight into the app. There's no email code and no email setup. Their computer or phone is then **tied to that email**. A different email can't register the same device. The app shows which email it belongs to, for example `v***@gmail.com`.
+- Forgotten password: the user can set a new one on the computer or phone where they use Swift Cipher. Anywhere else, you set a new one for them in the admin panel (**Set password**).
+- Each account gets **exactly 7 free downloads**. The 8th asks for payment. A failed or cancelled download is given back only if nothing finished downloading (at most 3 times per account).
+- After that, the user pays monthly through Flutterwave. Each payment adds 30 days. Nothing renews automatically: when the 30 days end, Premium closes at once and the payment window opens. Paying again opens it at once.
+  - **Nigeria: ₦1,499 / month** (card, bank transfer or USSD).
+  - **Everyone else: US$1.07 / month (the dollar equivalent of ₦1,499 at about ₦1,399 per dollar, December 2026)** (card).
+  - The app chooses by the user's country: Windows region setting, or the phone's SIM/network. The server sets the actual charge, and you can change prices at any time without rebuilding the apps (see "Useful admin tasks" below).
+- Everything is checked by the server, so reinstalling the app doesn't reset the free downloads.
+
+How devices are identified:
+
+| Platform | Identifier (any one matching is enough) |
+|---|---|
+| Windows | Windows machine ID, the network card's **MAC address**, and the motherboard's hardware ID |
+| Android | Android device ID and the phone's Widevine hardware ID. Android 10+ blocks apps from reading the real MAC address, so it can't be used. Both survive uninstalling the app; the hardware ID also survives a factory reset. |
+
+You need two free accounts: **Supabase** (the database and server) and **Flutterwave** (payments).
+
+---
+
+## Part 1: Supabase (about 15 minutes)
+
+1. Go to <https://supabase.com>, sign in, and click **New project**.
+   - Name: `swiftcipher`
+   - Choose a strong database password and save it somewhere safe.
+   - Region: the one closest to Nigeria (for example **West EU (London)**).
+2. **Create the database (one file does everything).** Open **SQL Editor → New query**. Open the file
+   **`Swift Cipher - Supabase database setup (all in one).sql`** (on your Desktop), copy all of it, paste it, and click **Run**.
+   - At the end you should see one row: **Swift Cipher database is ready**, with the prices (NGN 1499, USD 1.07) and your admin email.
+   - It creates the tables, the rules (7 free downloads, device lock, Premium, refunds), the payment check, your super-admin account and the keep-awake function.
+   - It is safe to run again later. It never resets accounts, payments or prices you've changed.
+   - If the SQL Editor warns that the query contains destructive operations, that's expected: the file removes old versions of its own functions before re-creating them. Confirm to run it.
+   - (The same SQL is also in `backend/supabase/migrations/`, split into 6 files. You don't need to run those as well.)
+3. **Let new accounts open straight away.** Go to **Authentication → Sign In / Providers**:
+   - **Allow new users to sign up:** ON.
+   - **Confirm email:** OFF. This is the important one. With it on, new accounts would wait for an email that never comes.
+   - Under **Auth Providers**, **Email** must be enabled (it is by default).
+   - Click **Save**.
+4. **Create your own admin login, before the app is shared.** Go to **Authentication → Users → Add user → Create new user**:
+   - Email: your admin email (the one in the `admins` table)
+   - Password: one you choose and keep private.
+   - Leave **Auto Confirm User** ticked, then click **Create user**.
+
+   Use this email and password to sign in to the app as admin. Do it now: without email codes, whoever registers an email first owns it, and nobody else can take it once yours exists.
+5. **Copy your keys into the apps.** Click **Connect** at the top of the dashboard, or go to **Project Settings → API Keys**, and copy:
+   - **Project URL** (looks like `https://abcdxyz.supabase.co`)
+   - **Publishable key** (starts with `sb_publishable_`). Older projects show an **anon public** key instead; that works too.
+
+   Put both values in:
+   - `src/config.js`: `SUPABASE_URL` and `SUPABASE_ANON_KEY` (Windows app)
+   - `android/app/src/main/java/com/swiftcipher/app/Account.kt`: the same two names in the `Config` section at the top (Android app)
+
+   > The publishable key is meant to be public and is safe inside the apps. **Never** put the **Secret key** (`sb_secret_…`) or the legacy `service_role` key in the apps.
+6. **Keep the free project awake.** Supabase pauses free projects after about a week with no activity. Nothing is lost when that happens, but the apps can't sign in or check Premium until you press **Restore** in the dashboard. A free pinger prevents it:
+   - Create a free account at **cron-job.org** and add a cron job:
+     - URL: `https://vlckvulhmkaxctjtjgbh.supabase.co/rest/v1/rpc/keep_alive`
+     - Schedule: every hour
+     - Under **Advanced → Headers**, add the header `apikey` with your **Publishable key** as the value.
+   - Test it once. The response should look like `{"ok": true, "db": true, ...}`. Turn on its failure emails so you hear about outages.
+   - Premium end dates are stored as exact dates and times, so even after a pause everyone's Premium still ends at the right moment.
+
+---
+
+## Part 2: Flutterwave (about 20 minutes, plus verification time)
+
+1. **Create an account** at <https://dashboard.flutterwave.com/signup>.
+   - Choose **Nigeria** as your country.
+   - Choose your account type. **Starter/Individual** works with your BVN and ID. **Business** needs your CAC registration documents.
+2. **Complete verification (KYC)** under **Settings → Business preferences / Compliance**.
+   - Add your bank account for payouts. Money from subscriptions is paid out here.
+   - Flutterwave reviews this, usually within 1–3 working days. You can do all the testing below in **Test mode** while you wait.
+3. **Get your secret key.**
+   - Switch the dashboard to **Test mode** (toggle at the top).
+   - Go to **Settings → API Keys** and copy the **Secret key** (it starts with `FLWSECK_TEST-`).
+4. **Set up the webhook.** This is how Flutterwave tells Swift Cipher that someone paid.
+   - Go to **Settings → Webhooks**.
+   - URL: `https://vlckvulhmkaxctjtjgbh.supabase.co/functions/v1/flutterwave-webhook`
+   - **Secret hash:** make up a long random password (for example 32 letters and numbers) and save it. You'll need it in Part 3.
+   - Tick **Receive webhook response in JSON format**, and webhooks for successful charges if offered.
+   - Click **Save**.
+5. **International (US$) payments:** in the dashboard, check under **Settings → Business preferences / Payment methods** that card payments in **USD** are enabled for your account. Flutterwave may ask for extra KYC before it lets you accept international cards. Until USD is enabled, customers outside Nigeria will see an error on the payment page. USD payments are paid into your Flutterwave USD balance, and you can withdraw or convert them from there.
+6. **Fees:** Flutterwave charges a percentage of each payment, roughly 1.4% for local Nigerian payments (about ₦21 on ₦1,499) and more for international cards (often around 4–5%). Check their current pricing page.
+
+---
+
+## Part 3: Deploy the payment functions (about 10 minutes)
+
+Run these from the `backend` folder of the project. They need Node.js. The `npx` commands download the Supabase tool automatically.
+
+```powershell
+cd Desktop\ClipFetch\backend
+npx supabase login                              # opens the browser to sign in
+npx supabase link --project-ref vlckvulhmkaxctjtjgbh
+
+# Secrets (kept on the server, never in the apps)
+npx supabase secrets set FLW_SECRET_KEY=FLWSECK_TEST-xxxxxxxx FLW_SECRET_HASH=your-secret-hash
+
+npx supabase functions deploy create-payment --no-verify-jwt
+npx supabase functions deploy flutterwave-webhook --no-verify-jwt
+npx supabase functions deploy payment-return --no-verify-jwt
+```
+
+Notes:
+- Supabase provides the project URL and keys to the functions automatically. The functions work with both the new keys (publishable/secret) and the legacy ones (anon/service_role).
+- `--no-verify-jwt` is correct for all three. `create-payment` checks the user's sign-in itself and refuses anyone not signed in, so Supabase's gateway check isn't needed. Leaving it off means the functions work the same with the new and the old key types.
+
+---
+
+## Part 4: Test a payment (Test mode, no real money)
+
+1. Rebuild and open the app. Create a test account (any email you own, not your admin email) and use up the 7 free downloads.
+2. On the 8th download the subscribe window opens. Click **Subscribe for ₦1,499**. If your Windows region isn't Nigeria, it shows **$1.07** instead.
+3. Pay on the Flutterwave page with one of the **test cards** from Flutterwave's docs
+   (<https://developer.flutterwave.com/docs/test-cards>).
+4. Return to Swift Cipher. Within a few seconds it should show **Premium · until …** (30 days from today).
+5. To check from the server side, open Supabase **Table Editor → payments**. The payment should show `status = paid`.
+
+---
+
+## Part 5: Go live
+
+1. When Flutterwave approves your account, switch the dashboard to **Live mode**.
+2. Copy the **live** secret key (`FLWSECK-…`) and set the webhook again in Live mode, with the same URL and secret hash.
+3. Update the server secret:
+   `npx supabase secrets set FLW_SECRET_KEY=FLWSECK-xxxxxxxx`
+4. Rebuild both apps and upload the new installer and APKs.
+
+## Admin (you)
+
+- **Who is admin:** the emails in the `admins` table. Your admin email is added by your private all-in-one setup SQL (it is deliberately not stored in this repository).
+- **What admins get:** sign in with that email in the Windows app and you get unlimited downloads without paying, and an **Admin** button at the top.
+- **Admin panel:** lists every account. You can search by email and use these buttons:
+  - **Give days:** adds Premium time (set the number of days first). Use it to approve an account for Premium.
+  - **Unlimited on / off:** free downloads with no end date (lets someone run by default).
+  - **Stop:** turns their Premium off at once. Remaining days are kept, and they can't pay while stopped.
+  - **Continue:** turns it back on.
+  - **Free devices:** releases their devices, for a customer who changed computers or phones.
+  - **Set password:** for a customer who forgot their password and isn't on their own device. Type the new password in **New password**, click **Set password** on their row, then tell them the new password.
+- **Who you can manage:** only people who have signed in at least once. The panel says so if you try someone else.
+- **Audit log:** every admin action is recorded in the `admin_actions` table.
+- **Your own device:** your computer (or phone) is tied to your admin email like any other device, so sign in on your own machine.
+- **Adding another admin:** first create their login in **Authentication → Users → Add user** (so nobody else can register that email), then run `insert into admins (email) values ('someone@example.com');` in the SQL Editor.
+
+**Automatic rules (no one has to do anything):**
+- **On every download:** the server checks the subscription, to the second.
+- **When Premium runs out:** the next download is blocked, and the app's label switches to "Premium ended" by itself.
+- **When the person pays:** Flutterwave notifies the server, 30 days are added, and it works immediately. The app picks it up within seconds while the payment window is open, otherwise within 5 minutes or when the window is reopened.
+
+## Useful admin tasks (Supabase SQL Editor)
+
+```sql
+-- Change a price (takes effect immediately, no app update needed):
+update prices set amount = 1999 where currency = 'NGN';
+update prices set amount = 1.49 where currency = 'USD';
+
+-- Give someone Premium manually (for example a refund or a gift), 30 days:
+update accounts set sub_expires_at = greatest(coalesce(sub_expires_at, now()), now()) + interval '30 days'
+where email = 'customer@example.com';
+
+-- Free a device so it can be registered to a different email (customer support):
+delete from devices where user_id = (select user_id from accounts where email = 'old@example.com');
+
+-- Recent payments:
+select * from payments order by created_at desc limit 50;
+```
+
+## Limits to know
+
+**What is enforced by the server** (the app can't change it):
+- **Sign-in required:** no downloads, and not even video previews, without a signed-in account (email + password).
+- **Forgotten passwords** can be reset only on a device already registered to that email, or by an admin. Nobody can take over someone else's account by typing their email.
+- **Exactly 7 free videos per account.** A playlist counts one per video, and it is refused if there aren't enough free downloads left.
+- **One account per device.** A device is recognised by its machine ID, MAC address **and** hardware ID: the motherboard UUID on Windows, the Widevine ID on Android. These survive reinstalling Windows, factory resets, and changing the MAC. If someone uses another email on it, they're refused and told which email it belongs to.
+- **At most 3 devices per account,** so one paid account can't be shared around. The admin **Free devices** button handles customers who change computers.
+- **Refunds for failed or cancelled downloads:** at most 3 in an account's lifetime. Nothing is refunded if any file was saved, and unfinished pieces are deleted.
+- **Premium:**
+  - It works only while paid. It ends to the second (server clock, so changing the PC clock does nothing).
+  - Downloads already running are stopped at that moment, and the payment window opens.
+  - A payment turns it back on immediately.
+  - Payments are checked with Flutterwave: amount, currency, never counted twice, and only the server can credit them.
+- **Installed Windows app:** it refuses debugging switches, and won't start if its files are modified.
+
+**What no app can prevent (be aware):**
+- **The download engine is free software.** Swift Cipher uses yt-dlp, which is free and public. A technical person can download yt-dlp from GitHub and use it directly without Swift Cipher. The paywall is for Swift Cipher's convenience, not for yt-dlp itself.
+- **Modified apps:** someone with programming skills could build a modified copy of the app. The server still won't give them free downloads beyond the rules above, but a fully rewritten client can skip asking. On Android, Google's Play Integrity check can block modified apps only if the app is distributed through the Play Store.
+- **Several devices:** a person with several computers or phones can create one account per device, each with 7 free downloads.

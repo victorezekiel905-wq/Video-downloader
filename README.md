@@ -1,4 +1,4 @@
-# ClipFetch
+# Swift Cipher
 
 Download videos and audio from YouTube, TikTok, Instagram, Facebook, X and 1,000+ more sites.
 Free apps for **Windows** and **Android**, plus a landing website.
@@ -24,11 +24,11 @@ Requires Node.js 20+.
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1   # downloads yt-dlp + ffmpeg into bin\
 npm install
 npm start                                                     # run in development
-npm run dist                                                  # build dist\ClipFetch Setup x.y.z.exe
+npm run dist                                                  # build dist\Swift Cipher Setup x.y.z.exe
 ```
 
 Notes:
-- yt-dlp is copied to `%APPDATA%\clipfetch\bin` on first run and updates itself every 12 hours.
+- yt-dlp is copied to `%APPDATA%\swiftcipher\bin` on first run and updates itself every 12 hours.
 - YouTube needs a JavaScript runtime. The app's own executable is used for this
   (`ELECTRON_RUN_AS_NODE` + `--js-runtimes node:<app exe>`), so users don't need Node installed.
 - yt-dlp runs with `--encoding utf-8` so emoji in video titles don't break file names.
@@ -57,7 +57,7 @@ keyPassword=...
 
 Notes:
 - youtubedl-android 0.18.x bundles Python, ffmpeg and QuickJS (the JavaScript runtime YouTube needs).
-- Finished files are saved to `Download/ClipFetch` via MediaStore (no storage permission on Android 10+).
+- Finished files are saved to `Download/Swift Cipher` via MediaStore (no storage permission on Android 10+).
 - Downloads run in a foreground service, so they continue when the app is closed.
 
 ## Website
@@ -68,6 +68,6 @@ GitHub Release assets and point the download buttons at those URLs.
 
 ## Legal
 
-Only download content you own or have permission to use. ClipFetch does not host any videos and
+Only download content you own or have permission to use. Swift Cipher does not host any videos and
 is not affiliated with any of the sites it supports. Downloading DRM-protected or private content
 is not supported.

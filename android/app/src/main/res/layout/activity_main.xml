@@ -37,6 +37,55 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Account: free downloads left / Premium -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/acctCard"
+                style="@style/Widget.Material3.CardView.Filled"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="14dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="8dp">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/planText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:textAppearance="?attr/textAppearanceTitleSmall" />
+
+                        <TextView
+                            android:id="@+id/acctEmail"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?android:attr/textColorSecondary" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/subscribeBtn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Go Premium" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -49,7 +98,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="YouTube, TikTok, Instagram, Facebook, X and 1,000+ more sites. Tip: tap Share → ClipFetch inside any app."
+                android:text="YouTube, TikTok, Instagram, Facebook, X and 1,000+ more sites. Tip: tap Share → Swift Cipher inside any app."
                 android:textAppearance="?attr/textAppearanceBodyMedium"
                 android:textColor="?android:attr/textColorSecondary" />
 
@@ -269,7 +318,7 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:paddingVertical="24dp"
-                android:text="Your downloads will appear here.\nThey're saved in Download/ClipFetch."
+                android:text="Your downloads will appear here.\nThey're saved in Download/Swift Cipher."
                 android:textColor="?android:attr/textColorSecondary" />
 
             <!-- Footer -->
@@ -303,7 +352,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Only download content you own or have permission to use. Respect creators and copyright."
+                android:text="Only download content you own or have permission to use. Respect creators and copyright. Swift Cipher is a product of Synergy Swift Technology Limited (RC 9979873)."
                 android:textAppearance="?attr/textAppearanceBodySmall"
                 android:textColor="?android:attr/textColorSecondary" />
         </LinearLayout>

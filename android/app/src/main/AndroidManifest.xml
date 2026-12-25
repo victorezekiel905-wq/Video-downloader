@@ -13,11 +13,12 @@
     <application
         android:name=".App"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ClipFetch"
+        android:theme="@style/Theme.SwiftCipher"
         android:requestLegacyExternalStorage="true">
 
         <activity
@@ -29,13 +30,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Lets users tap "Share → ClipFetch" inside TikTok, YouTube, Instagram, etc. -->
+            <!-- Lets users tap "Share → Swift Cipher" inside TikTok, YouTube, Instagram, etc. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".SignInActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".DownloadService"

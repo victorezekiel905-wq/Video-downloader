@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.content.ContentValues
 import android.content.Context
@@ -13,10 +13,10 @@ import java.io.File
 
 /**
  * Moves a finished file from the app's private work folder into the phone's public
- * Download/ClipFetch folder, where the Gallery, file manager and WhatsApp can see it.
+ * Download/Swift Cipher folder, where the Gallery, file manager and WhatsApp can see it.
  */
 object MediaSaver {
-    const val FOLDER = "ClipFetch"
+    const val FOLDER = "Swift Cipher"
 
     fun mimeOf(file: File): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())

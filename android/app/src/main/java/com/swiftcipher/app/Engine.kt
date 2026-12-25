@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.content.Context
 import com.yausername.ffmpeg.FFmpeg
@@ -23,6 +23,9 @@ data class MediaInfo(
     val heights: List<Int>,
     val hasVideo: Boolean,
     val count: Int,
+    val fetchUrl: String = "", // video found inside the page (empty = download `url` directly)
+    val referer: String = "",
+    val cookie: String = "",   // cookies the page set, needed by some sites to hand over the video
 )
 
 /**
@@ -35,7 +38,10 @@ object Engine {
     private const val KEY_LAST_UPDATE = "lastUpdateCheck"
 
     /** Unpacks the engine on first launch (a few seconds), then is instant. */
+    private lateinit var appContext: Context
+
     fun init(context: Context) {
+        appContext = context.applicationContext
         try {
             YoutubeDL.getInstance().init(context)
             FFmpeg.getInstance().init(context)
@@ -76,21 +82,68 @@ object Engine {
         }
     }
 
+    const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
+    private val HOPELESS = Regex("Failed to resolve|No address associated|Network is unreachable|DRM|is not a valid URL", RegexOption.IGNORE_CASE)
+    const val NO_VIDEO = "We couldn't find a video on this page. Open the page, start the video playing, then copy the link from the address bar, or use the site's Share → Copy link button."
+
+    private fun probe(url: String, referer: String? = null, cookie: String = ""): JSONObject {
+        val request = YoutubeDLRequest(url)
+            .addOption("-J")
+            .addOption("--flat-playlist")
+            .addOption("--no-playlist")
+            .addOption("--no-warnings")
+        if (referer != null) request.addOption("--referer", referer).addOption("--add-headers", "User-Agent:$BROWSER_UA")
+        if (cookie.isNotEmpty()) request.addOption("--add-headers", "Cookie:$cookie")
+        return JSONObject(YoutubeDL.getInstance().execute(request, null, null).out)
+    }
+
+    /**
+     * yt-dlp knows 1,000+ sites by name and also reads ordinary pages. If it still can't handle a link,
+     * Swift Cipher opens the page itself, finds the video files or players inside it (direct .mp4/.webm,
+     * HLS .m3u8, DASH .mpd, og:video, <video>/<source>, embedded player frames) and downloads that,
+     * sending the page as the referer like a browser would.
+     */
     suspend fun fetchInfo(url: String): Result<MediaInfo> = withContext(Dispatchers.IO) {
+        if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url))
+            return@withContext Result.failure(Exception("That doesn't look like a valid link. It should start with http:// or https://"))
         try {
             awaitReady()
-            val request = YoutubeDLRequest(url)
-                .addOption("-J")
-                .addOption("--flat-playlist")
-                .addOption("--no-playlist")
-                .addOption("--no-warnings")
-            val response = YoutubeDL.getInstance().execute(request, null, null)
-            Result.success(parse(JSONObject(response.out), url))
-        } catch (e: YoutubeDLException) {
-            Result.failure(Exception(friendlyError(e.message)))
         } catch (e: Exception) {
-            Result.failure(Exception(friendlyError(e.message)))
+            return@withContext Result.failure(Exception(friendlyError(e.message)))
         }
+        val firstError = try {
+            return@withContext Result.success(parse(probe(url), url))
+        } catch (e: Exception) { e.message ?: "" }
+        if (HOPELESS.containsMatchIn(firstError)) return@withContext Result.failure(Exception(friendlyError(firstError)))
+
+        val page = Sniffer.sniff(url)
+        for (c in page.media + page.frames) {
+            try {
+                val info = parse(probe(c, page.finalUrl), url)
+                val generic = info.site.equals("generic", true)
+                return@withContext Result.success(info.copy(
+                    url = url, fetchUrl = c, referer = page.finalUrl,
+                    title = if (generic && page.title.isNotEmpty()) page.title else info.title,
+                    site = if (generic) (runCatching { java.net.URI(url).host.removePrefix("www.") }.getOrNull() ?: info.site) else info.site,
+                ))
+            } catch (_: Exception) { }
+        }
+        // Last resort: open the page in an invisible web view and catch the stream it actually plays.
+        val cap = WebCapture.capture(appContext, url)
+        for (c in cap.media) {
+            try {
+                val info = parse(probe(c, cap.finalUrl, cap.cookie), url)
+                val generic = info.site.equals("generic", true)
+                val title = page.title.ifEmpty { cap.title }
+                return@withContext Result.success(info.copy(
+                    url = url, fetchUrl = c, referer = cap.finalUrl, cookie = cap.cookie,
+                    title = if (generic && title.isNotEmpty()) title else info.title,
+                    site = if (generic) (runCatching { java.net.URI(url).host.removePrefix("www.") }.getOrNull() ?: info.site) else info.site,
+                ))
+            } catch (_: Exception) { }
+        }
+        val nothing = Regex("Unsupported URL|No video formats|Unable to extract|HTTP Error 40[34]", RegexOption.IGNORE_CASE)
+        Result.failure(Exception(if (nothing.containsMatchIn(firstError)) NO_VIDEO else friendlyError(firstError)))
     }
 
     private fun parse(d: JSONObject, fallbackUrl: String): MediaInfo {
@@ -166,7 +219,7 @@ object Engine {
     fun friendlyError(raw: String?): String {
         val s = raw ?: ""
         val rules = listOf(
-            Regex("Unsupported URL", RegexOption.IGNORE_CASE) to "This link isn't supported. Check that you copied the full video link.",
+            Regex("Unsupported URL", RegexOption.IGNORE_CASE) to NO_VIDEO,
             // Must come before the login rule: this message also mentions --cookies.
             Regex("confirm you.?re not a bot|Sign in to confirm", RegexOption.IGNORE_CASE) to "The site is temporarily limiting downloads. Wait a few minutes and try again.",
             Regex("Private video|This video is private|login required|requires authentication|authentication is required|logged.in|--cookies", RegexOption.IGNORE_CASE) to "This video is private, or the site requires you to be logged in to download it. That isn't supported yet.",

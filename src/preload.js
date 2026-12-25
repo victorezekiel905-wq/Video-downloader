@@ -16,8 +16,20 @@ contextBridge.exposeInMainWorld('api', {
   updateEngine: () => ipcRenderer.invoke('update-engine'),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
 
+  accountState: () => ipcRenderer.invoke('account-state'),
+  signUp: (email, password) => ipcRenderer.invoke('account-sign-up', email, password),
+  signIn: (email, password) => ipcRenderer.invoke('account-sign-in', email, password),
+  resetPassword: (email, password) => ipcRenderer.invoke('account-reset-password', email, password),
+  signOut: () => ipcRenderer.invoke('account-sign-out'),
+  refreshAccount: () => ipcRenderer.invoke('account-refresh'),
+  subscribe: () => ipcRenderer.invoke('account-subscribe'),
+  adminList: (search) => ipcRenderer.invoke('admin-list', search),
+  adminUpdate: (email, action, days) => ipcRenderer.invoke('admin-update', email, action, days),
+  adminSetPassword: (email, password) => ipcRenderer.invoke('admin-set-password', email, password),
+
   onProgress: (cb) => ipcRenderer.on('dl-progress', (_e, d) => cb(d)),
   onFinished: (cb) => ipcRenderer.on('dl-finished', (_e, d) => cb(d)),
   onEngine: (cb) => ipcRenderer.on('engine', (_e, d) => cb(d)),
   onFocus: (cb) => ipcRenderer.on('window-focus', () => cb()),
+  onPremiumEnded: (cb) => ipcRenderer.on('premium-ended', (_e, d) => cb(d)),
 });

@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +25,12 @@ data class DownloadItem(
     val uris: List<String> = emptyList(),
     val mime: String = "",
     val date: Long = System.currentTimeMillis(),
+    val useId: Long = 0,       // server usage record; given back if the download fails or is cancelled
+    val maxItems: Int = 0,     // free downloads: most playlist videos allowed (0 = no limit, Premium)
+    val free: Boolean = false, // started with free downloads (not stopped when Premium ends)
+    val fetchUrl: String = "", // video file found inside the page (empty = download `url` directly)
+    val referer: String = "",  // page to send as referer when fetching `fetchUrl`
+    val cookie: String = "",   // cookies the page set (some sites need them to hand over the video)
 ) {
     val active get() = status == Status.QUEUED || status == Status.RUNNING || status == Status.PROCESSING
 }

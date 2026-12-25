@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ClipFetch"
+rootProject.name = "Swift Cipher"
 include(":app")

@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.app.Application
 import android.app.NotificationChannel
@@ -15,9 +15,14 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Downloads.load(this)
+        Account.init(this)
         createChannels()
-        // Unpack the engine in the background so the first link fetch is fast.
-        scope.launch(Dispatchers.IO) { Engine.init(this@App) }
+        // Unpack the engine in the background so the first link fetch is fast. First remove unfinished
+        // pieces left behind if the phone or app was shut down mid-download (nothing is running yet).
+        scope.launch(Dispatchers.IO) {
+            runCatching { java.io.File(getExternalFilesDir(null) ?: filesDir, "work").deleteRecursively() }
+            Engine.init(this@App)
+        }
     }
 
     private fun createChannels() {

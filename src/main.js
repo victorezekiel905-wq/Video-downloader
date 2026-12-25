@@ -1,14 +1,34 @@
-// ClipFetch — main process.
+// Swift Cipher — main process.
 // Runs yt-dlp (the download engine, 1,000+ sites) and ffmpeg on the user's own
 // machine, so downloads use the user's internet connection and no server is needed.
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const { Account } = require('./account');
+const INSTALLED = require('./installed');
+
+// Developer-only switch to skip the account checks while working on the app (never in installed
+// copies, even if the .exe is renamed: see installed.js).
+let LICENSING_OFF = !INSTALLED && process.env.SWIFTCIPHER_DEV_NO_LICENSE === '1';
+// Owner preview builds only: src/owner-preview.json holds a hash of ONE computer's Windows MachineGuid. On that
+// computer the account checks are skipped so the owner can test before the account server exists; on any other
+// computer the file does nothing. Normal builds don't contain this file.
+let OWNER_PREVIEW = false;
+async function checkOwnerPreview() {
+  let want; try { want = require('./owner-preview.json').machine; } catch { return; }
+  const guid = await new Promise((resolve) => execFile('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
+    { windowsHide: true }, (err, out) => resolve((/MachineGuid\s+REG_SZ\s+(\S+)/i.exec(out || '') || [])[1] || '')));
+  if (guid && crypto.createHash('sha256').update(`swiftcipher-preview:${guid.toLowerCase()}`).digest('hex') === want) {
+    LICENSING_OFF = true; OWNER_PREVIEW = true;
+  }
+}
+let account = null;
 
 // Bundled binaries: <project>/bin in development, <install>/resources/bin when installed.
-const BUNDLED_BIN = app.isPackaged
+const BUNDLED_BIN = INSTALLED
   ? path.join(process.resourcesPath, 'bin')
   : path.join(__dirname, '..', 'bin');
 
@@ -16,7 +36,8 @@ let USER_BIN, SETTINGS_FILE, HISTORY_FILE;
 let settings = {};
 let history = [];
 let win = null;
-const jobs = new Map(); // id -> { proc, cancelled }
+const jobs = new Map(); // id -> { proc, cancelled, free }
+const infoCache = new Map(); // url -> { type, count } as seen by the engine
 
 // ---------- persistence ----------
 
@@ -33,13 +54,53 @@ function saveHistory() { writeJson(HISTORY_FILE, history.slice(0, 300)); }
 // ---------- engine ----------
 
 // yt-dlp is copied into the user's AppData so it can update itself without admin rights.
-function ytdlpPath() { return path.join(USER_BIN, 'yt-dlp.exe'); }
+// The ready-unpacked build (folder "yt-dlp-win") starts in ~2 s; the single-file yt-dlp.exe has to
+// unpack itself on every run (7-9 s on this kind of PC), so it is only kept as a fallback.
+function engineDir() { return path.join(USER_BIN, 'yt-dlp-win'); }
+function ytdlpPath() {
+  const fast = path.join(engineDir(), 'yt-dlp.exe');
+  return fs.existsSync(fast) ? fast : path.join(USER_BIN, 'yt-dlp.exe');
+}
 
 function prepareEngine() {
   fs.mkdirSync(USER_BIN, { recursive: true });
-  if (!fs.existsSync(ytdlpPath())) {
-    fs.copyFileSync(path.join(BUNDLED_BIN, 'yt-dlp.exe'), ytdlpPath());
+  if (!fs.existsSync(path.join(USER_BIN, 'yt-dlp.exe')) && fs.existsSync(path.join(BUNDLED_BIN, 'yt-dlp.exe'))) {
+    fs.copyFileSync(path.join(BUNDLED_BIN, 'yt-dlp.exe'), path.join(USER_BIN, 'yt-dlp.exe'));
   }
+  const src = path.join(BUNDLED_BIN, 'yt-dlp-win');
+  if (!fs.existsSync(path.join(engineDir(), 'yt-dlp.exe')) && fs.existsSync(path.join(src, 'yt-dlp.exe'))) {
+    try { fs.cpSync(src, engineDir(), { recursive: true }); } catch (e) { console.error(e); }
+  }
+}
+
+// Updates the unpacked engine: newest official release, checked against its published SHA-256 before use.
+async function updateFastEngine(current) {
+  const gh = { headers: { 'User-Agent': 'SwiftCipher', Accept: 'application/vnd.github+json' } };
+  const rel = await (await fetch('https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest', gh)).json();
+  const tag = String(rel?.tag_name || '');
+  if (!/^\d{4}\.\d{2}\.\d{2}/.test(tag)) throw new Error('no release');
+  if (tag === current) return false;
+  if (jobs.size) throw new Error('busy'); // files are in use while downloading: try again next time
+  const base = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/`;
+  const sums = await (await fetch(base + 'SHA2-256SUMS')).text();
+  const want = ((sums.split(/\r?\n/).find((l) => /\syt-dlp_win\.zip$/.test(l.trim())) || '').trim().split(/\s+/)[0] || '').toLowerCase();
+  const zip = Buffer.from(await (await fetch(base + 'yt-dlp_win.zip')).arrayBuffer());
+  if (!want || crypto.createHash('sha256').update(zip).digest('hex') !== want) throw new Error('checksum mismatch');
+  const zipFile = path.join(USER_BIN, 'yt-dlp-update.zip');
+  const next = path.join(USER_BIN, 'yt-dlp-win.new');
+  const old = path.join(USER_BIN, 'yt-dlp-win.old');
+  fs.rmSync(next, { recursive: true, force: true }); fs.mkdirSync(next, { recursive: true });
+  fs.writeFileSync(zipFile, zip);
+  try {
+    await new Promise((res, rej) => execFile('tar', ['-xf', zipFile, '-C', next], { windowsHide: true }, (e) => (e ? rej(e) : res())));
+  } finally { fs.rmSync(zipFile, { force: true }); }
+  const v = await new Promise((res) => execFile(path.join(next, 'yt-dlp.exe'), ['--version'], { windowsHide: true, encoding: 'utf8' }, (e, out) => res(e ? '' : String(out).trim())));
+  if (v !== tag) { fs.rmSync(next, { recursive: true, force: true }); throw new Error('new engine did not start'); }
+  fs.rmSync(old, { recursive: true, force: true });
+  if (fs.existsSync(engineDir())) fs.renameSync(engineDir(), old);
+  fs.renameSync(next, engineDir());
+  fs.rmSync(old, { recursive: true, force: true });
+  return true;
 }
 
 // Environment for yt-dlp. ELECTRON_RUN_AS_NODE lets this app's own executable act as
@@ -70,11 +131,18 @@ function capture(args) {
   });
 }
 
+// Stops a download: a recording is told to stop; the engine (and any ffmpeg it started) is killed.
+function killJob(job) {
+  if (typeof job.proc.stop === 'function') { job.proc.stop(); return; }
+  execFile('taskkill', ['/PID', String(job.proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+}
+
 // Turn yt-dlp's technical errors into messages a normal user understands.
 function friendlyError(stderr) {
   const s = String(stderr || '');
   const rules = [
-    [/Unsupported URL/i, "This link isn't supported. Check that you copied the full video link."],
+    [/Unsupported URL/i, "We couldn't find a video on this page. Check that you copied the full link of the video itself."],
+    [/HTTP Error 404|HTTP Error 410/i, "This link doesn't work any more (the page or file was not found). Check that the link is complete."],
     // Must come before the login rule: this message also mentions --cookies.
     [/confirm you.?re not a bot|Sign in to confirm/i,
       'The site is temporarily limiting downloads. Wait a few minutes and try again.'],
@@ -98,6 +166,16 @@ async function engineVersion() {
 }
 
 async function updateEngine() {
+  if (fs.existsSync(path.join(engineDir(), 'yt-dlp.exe'))) {
+    const before = await engineVersion();
+    try {
+      const updated = await updateFastEngine(before);
+      const version = await engineVersion();
+      return { ok: true, updated, version, message: updated ? `Engine updated to ${version}` : `Engine is up to date (${version})` };
+    } catch (e) {
+      return { ok: false, updated: false, version: before, message: e.message === 'busy' ? 'The engine will update when no download is running.' : 'Could not check for updates. Check your internet connection.' };
+    }
+  }
   const r = await capture(['-U', '--update-to', 'stable']);
   const version = await engineVersion();
   const out = (r.stdout + r.stderr);
@@ -121,51 +199,103 @@ function registerIpc() {
   ipcMain.handle('read-clipboard', () => clipboard.readText().trim());
 
   ipcMain.handle('info', async (_e, url) => {
-    const r = await capture([...baseArgs(), '-J', '--flat-playlist', '--no-playlist', '--no-warnings', '--', url]);
-    if (r.code !== 0) return { error: friendlyError(r.stderr) };
-    let d;
-    try { d = JSON.parse(r.stdout); } catch { return { error: 'Could not read video details. Please try again.' }; }
-
-    if (d._type === 'playlist') {
-      const entries = d.entries || [];
-      const first = entries.find((e) => e && (e.thumbnail || (e.thumbnails && e.thumbnails.length)));
-      return {
-        type: 'playlist',
-        title: d.title || 'Playlist',
-        uploader: d.uploader || d.channel || '',
-        count: d.playlist_count || entries.length,
-        thumbnail: bestThumb(d) || (first && bestThumb(first)) || '',
-        site: d.extractor_key || d.extractor || '',
-        url: d.webpage_url || url,
-      };
-    }
-
-    const formats = d.formats || [];
-    const heights = [...new Set(formats
-      .filter((f) => f.height && f.vcodec !== 'none')
-      .map((f) => f.height))].sort((a, b) => b - a);
-    const hasVideo = heights.length > 0 || (d.vcodec !== 'none' && formats.some((f) => f.vcodec !== 'none'));
-    return {
-      type: 'video',
-      title: d.title || d.id || 'Video',
-      uploader: d.uploader || d.channel || d.uploader_id || '',
-      duration: d.duration || 0,
-      thumbnail: bestThumb(d),
-      site: d.extractor_key || d.extractor || '',
-      url: d.webpage_url || url,
-      heights,
-      hasVideo,
-    };
+    if (!LICENSING_OFF && !account.signedIn) return { error: 'Please sign in first.' };
+    return resolveInfo(String(url || '').trim());
   });
 
-  ipcMain.handle('download', (_e, opts) => startDownload(opts));
+  ipcMain.handle('download', async (_e, rawOpts) => {
+    const opts = { ...rawOpts, url: String(rawOpts?.url || '') };
+    if (!/^https?:\/\//i.test(opts.url)) return { blocked: 'error', message: "That doesn't look like a valid link." };
+    // Not looked up yet (Download pressed straight away): look it up first, so the right way in is used
+    // and a link with no video never costs a free download.
+    if (!infoCache.has(opts.url)) {
+      const info = await resolveInfo(opts.url);
+      if (info.error) return { blocked: 'error', message: info.error };
+    }
+    // Playlist or not is decided here, from what the engine itself saw at this link, never by the window.
+    // A link with several videos (a playlist, or a post with many videos) is counted per video; with
+    // "Download all" unticked, only its first video is downloaded (and counted as one).
+    const known = infoCache.get(opts.url);
+    opts.playlist = known?.type === 'playlist' && !!rawOpts?.playlist;
+    opts.firstOnly = known?.type === 'playlist' && !rawOpts?.playlist;
+    // A download folder that can't be used (e.g. a removed USB drive) must not cost a free download.
+    try { fs.mkdirSync(settings.folder, { recursive: true }); } catch {
+      return { blocked: 'error', message: "Can't save to the download folder. Choose another folder and try again." };
+    }
+    if (LICENSING_OFF) return { id: startDownload(opts, null) };
+    if (!account.signedIn) return { blocked: 'signed_out' };
+    // Ask the server first: uses free downloads (one per video) or checks the subscription.
+    let r;
+    try {
+      const freeLeft = account.status?.free_left ?? 0;
+      const premium = !!account.status?.subscribed;
+      const units = opts.playlist ? Math.max(1, known.count || (premium ? 1 : freeLeft) || 1) : 1;
+      r = await account.consume(opts.playlist ? 'playlist' : opts.kind, opts.url, units);
+      if (!r.ok) {
+        if (r.error === 'device_not_registered') await account.refreshStatus();
+        return { blocked: r.error, message: r.message, account: account.publicState() };
+      }
+      // Free downloads: never fetch more videos than were paid for with free downloads.
+      opts.maxItems = r.subscribed ? 0 : units;
+      return { id: startDownload(opts, r.use_id, !r.subscribed), account: account.publicState() };
+    } catch (e) {
+      // Counted, but the download couldn't even start: give the free download back.
+      if (r?.ok && r.use_id) await account.refund(r.use_id);
+      return { blocked: e.code || 'error', message: e.message, account: account.publicState() };
+    }
+  });
+
+  // ---------- account ----------
+  const wrap = (fn) => async (...args) => {
+    try { return { ok: true, ...(await fn(...args)), account: account.publicState() }; } catch (e) {
+      return { ok: false, code: e.code, error: e.message, account: account.publicState() };
+    }
+  };
+  ipcMain.handle('account-state', wrap(async () => {
+    if (account.signedIn) { await account.refreshStatus(); return { licensingOff: LICENSING_OFF }; }
+    // Signed out: say whether this computer already has an account (to show "Sign in", not "Create account").
+    let deviceOwner = null;
+    if (account.configured) { try { const h = await account.ownerHint(); if (h?.registered) deviceOwner = h.email; } catch {} }
+    return { licensingOff: LICENSING_OFF, deviceOwner };
+  }));
+  ipcMain.handle('account-sign-up', wrap((_e, email, password) => account.signUp(email, password)));
+  ipcMain.handle('account-sign-in', wrap((_e, email, password) => account.signIn(email, password)));
+  ipcMain.handle('account-reset-password', wrap((_e, email, password) => account.resetPassword(email, password)));
+  ipcMain.handle('account-sign-out', wrap(() => account.signOut()));
+  ipcMain.handle('account-refresh', wrap(() => account.refreshStatus()));
+  ipcMain.handle('account-subscribe', wrap(async () => {
+    const link = await account.createPayment();
+    // Only ever open Flutterwave's own checkout pages.
+    if (!/^https:\/\/([a-z0-9-]+\.)*flutterwave\.com\//i.test(link)) throw new Error('Unexpected payment link.');
+    await shell.openExternal(link);
+    return {};
+  }));
+
+  // Admin panel. The server checks the admin list itself; this is only a convenience gate.
+  ipcMain.handle('admin-list', wrap(async (_e, search) => {
+    if (!account.isAdmin) throw new Error('Admins only.');
+    const r = await account.adminList(search);
+    return { totals: r.totals, accounts: r.accounts, serverTime: r.server_time };
+  }));
+  ipcMain.handle('admin-update', wrap(async (_e, email, action, days) => {
+    if (!account.isAdmin) throw new Error('Admins only.');
+    const r = await account.adminUpdate(email, action, days);
+    // Acting on your own account changes what this app shows too.
+    if (r.email === account.status?.email) await account.refreshStatus();
+    return { target: r };
+  }));
+  ipcMain.handle('admin-set-password', wrap(async (_e, email, password) => {
+    if (!account.isAdmin) throw new Error('Admins only.');
+    await account.adminSetPassword(email, password);
+    return {};
+  }));
 
   ipcMain.handle('cancel', (_e, id) => {
     const job = jobs.get(id);
     if (!job) return false;
     job.cancelled = true;
     // Kill yt-dlp and any ffmpeg it started.
-    execFile('taskkill', ['/PID', String(job.proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    killJob(job);
     return true;
   });
 
@@ -183,8 +313,11 @@ function registerIpc() {
     fs.mkdirSync(settings.folder, { recursive: true });
     return shell.openPath(settings.folder);
   });
-  ipcMain.handle('open-file', (_e, file) => (fs.existsSync(file) ? shell.openPath(file) : 'missing'));
+  // Only files this app downloaded (listed in its history) can be opened from the window.
+  const downloaded = (file) => history.some((h) => (h.files || []).includes(file));
+  ipcMain.handle('open-file', (_e, file) => (downloaded(file) && fs.existsSync(file) ? shell.openPath(file) : 'missing'));
   ipcMain.handle('show-file', (_e, file) => {
+    if (!downloaded(file)) { shell.openPath(settings.folder); return 'folder'; }
     if (fs.existsSync(file)) { shell.showItemInFolder(file); return ''; }
     // File was renamed or moved: open the folder it was saved in instead.
     const dir = path.dirname(file);
@@ -205,6 +338,579 @@ function registerIpc() {
   });
 }
 
+// ---------- any link ----------
+// yt-dlp knows 1,000+ sites by name and also reads ordinary pages. When it still can't handle a link,
+// two more tries: (1) the same request posing as a real Chrome browser (gets past many "403 Forbidden"
+// and bot walls), (2) Swift Cipher opens the page itself, finds the video files or players inside it
+// (direct .mp4/.webm, HLS .m3u8, DASH .mpd, og:video, <video>/<source>, embedded player frames) and
+// downloads that, sending the page as the referer like a browser would. What worked is remembered in
+// `routes` so the download uses exactly the same way in.
+const routes = new Map();
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+
+async function probe(url, extra = []) {
+  const r = await capture([...baseArgs(), ...extra, '-J', '--flat-playlist', '--no-playlist', '--no-warnings', '--', url]);
+  // Some pages make the engine answer "null" (nothing found) without an error: treat that as a failure so the
+  // next way in is tried, instead of crashing on it.
+  if (r.code === 0) {
+    let d = null; try { d = JSON.parse(r.stdout); } catch {}
+    if (!d || typeof d !== 'object') return { code: 1, stdout: '', stderr: `${r.stderr}\nERROR: No video formats found` };
+  }
+  return r;
+}
+
+// Errors where trying harder can't help (no internet, copy protection).
+const HOPELESS = /getaddrinfo|Failed to resolve|Name or service not known|DRM|is not a valid URL/i;
+
+// Reads a web page (max 5 MB, 20 s) the way a browser would. Returns the media links found in it.
+async function sniffPage(url) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal: ctl.signal,
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' } });
+    const type = (res.headers.get('content-type') || '').toLowerCase();
+    const finalUrl = res.url || url;
+    // The link itself is a media file.
+    if (/^(video|audio)\/|mpegurl|dash\+xml|octet-stream/.test(type)) { ctl.abort(); return { media: [finalUrl], frames: [], title: '', finalUrl }; }
+    const chunks = []; let size = 0;
+    for await (const c of res.body) { chunks.push(c); size += c.length; if (size > 5e6) break; }
+    ctl.abort();
+    return { ...extractMedia(Buffer.concat(chunks).toString('utf8'), finalUrl), finalUrl };
+  } catch { return { media: [], frames: [], title: '', finalUrl: url }; } finally { clearTimeout(timer); }
+}
+
+function extractMedia(html, base) {
+  const t = html.replace(/\\u002F/gi, '/').replace(/\\\//g, '/').replace(/&amp;/g, '&');
+  const abs = (u) => { try { const x = new URL(u.trim(), base).href; return /^https?:/i.test(x) ? x : null; } catch { return null; } };
+  const media = new Set(); const frames = new Set();
+  for (const m of t.matchAll(/<meta\b[^>]*>/gi)) {
+    if (!/(?:property|name)=["'](?:og:video(?::secure_url|:url)?|twitter:player:stream)["']/i.test(m[0])) continue;
+    const c = /content=["']([^"']+)["']/i.exec(m[0]); const u = c && abs(c[1]); if (u) media.add(u);
+  }
+  for (const m of t.matchAll(/<(?:video|source|audio)\b[^>]*?\s(?:src|data-src)=["']([^"']+)["']/gi)) { const u = abs(m[1]); if (u) media.add(u); }
+  for (const m of t.matchAll(/https?:\/\/[^\s"'<>()\\]+?\.(?:mp4|m4v|mov|webm|mkv|m3u8|mpd|mp3|m4a)(?:\?[^\s"'<>\\]*)?(?=["'\s<>)\\]|$)/gi)) media.add(m[0]);
+  for (const m of t.matchAll(/<iframe\b[^>]*?\s(?:src|data-src)=["']([^"']+)["']/gi)) { const u = abs(m[1]); if (u) frames.add(u); }
+  const og = /<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i.exec(t);
+  const tt = /<title[^>]*>([^<]{1,300})<\/title>/i.exec(t);
+  // Best first: streams (all qualities), then files with the biggest resolution in the name; ads last.
+  const score = (u) => (/\.m3u8|\.mpd/i.test(u) ? 3000 : 0) + Math.max(0, ...[...u.matchAll(/(\d{3,4})p?/g)].map((x) => Math.min(+x[1], 2160)))
+    - (/\b(ads?|preroll|promo|banner|sprite|thumb|preview)\b/i.test(u) ? 5000 : 0);
+  return { media: [...media].sort((a, b) => score(b) - score(a)).slice(0, 6), frames: [...frames].slice(0, 4),
+    title: (og?.[1] || tt?.[1] || '').trim() };
+}
+
+// Last resort: open the page in a hidden, locked-down browser window, start the video playing (muted) and
+// catch the real video stream the page loads, the way a person watching it would get it. Handles players built
+// by scripts that leave no trace in the HTML. The page's cookies are handed to the engine for the download.
+// No access to the computer from the page: sandboxed, no Node, private in-memory session, pop-ups, downloads,
+// permissions and navigating away all refused.
+async function browserCapture(url) {
+  const ses = session.fromPartition(`capture-${Date.now()}-${Math.random().toString(36).slice(2)}`); // in memory only
+  ses.setUserAgent(BROWSER_UA);
+  ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+  ses.on('will-download', (e) => e.preventDefault());
+  const found = new Map(); // url -> score
+  const SEGMENT = /\.(ts|m4s|aac|vtt|srt|jpg|jpeg|png|gif|webp|svg|css|js|woff2?)(\?|$)/i;
+  let lastFound = 0;
+  ses.webRequest.onResponseStarted((d) => {
+    if (!/^https?:/i.test(d.url) || d.statusCode >= 400) return;
+    const h = d.responseHeaders || {};
+    const type = String((h['content-type'] || h['Content-Type'] || [''])[0]).toLowerCase();
+    const isManifest = /mpegurl|dash\+xml/.test(type) || /\.(m3u8|mpd)(\?|$)/i.test(d.url);
+    const isFile = /^(video|audio)\//.test(type) || d.resourceType === 'media' || /\.(mp4|m4v|webm|mov|mkv|mp3|m4a)(\?|$)/i.test(d.url);
+    if (!(isManifest || isFile) || (SEGMENT.test(d.url) && !isManifest)) return;
+    // Pieces of adaptive players (picture and sound sent separately, e.g. YouTube): useless on their own.
+    if (/googlevideo\.com|\/videoplayback\b|[?&](itag|bytestart|range)=/i.test(d.url) && !isManifest) return;
+    const len = Number((h['content-length'] || h['Content-Length'] || ['0'])[0]) || 0;
+    if (isFile && !isManifest && len && len < 150000 && !/content-range/i.test(Object.keys(h).join(','))) return; // tiny clips: ads/sounds
+    const key = d.url.replace(/([?&])(range|bytestart|byteend)=[^&]*/gi, '$1');
+    found.set(key, (isManifest ? 3000 : 1000) + Math.min(len / 1e6, 900) - (/\b(ads?|preroll|promo|vast)\b/i.test(d.url) ? 5000 : 0));
+    lastFound = Date.now();
+  });
+
+  const w = new BrowserWindow({ show: false, width: 1280, height: 720,
+    webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true,
+      backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required', javascript: true, webSecurity: true } });
+  w.webContents.setAudioMuted(true);
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  let loaded = false;
+  w.webContents.on('will-navigate', (e) => { if (loaded) e.preventDefault(); }); // ad clicks can't take the page away
+  const kick = () => {
+    if (w.isDestroyed()) return;
+    w.webContents.executeJavaScript(`(() => { for (const v of document.querySelectorAll('video,audio')) { try { v.muted = true; v.play().catch(() => {}); } catch {} }
+      const b = document.querySelector('[class*="play" i],[aria-label*="play" i],[title*="play" i],.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid');
+      if (b) try { b.click(); } catch {} })()`, true).catch(() => {});
+    // A real click in the middle starts players inside frames from other sites, which scripts can't reach.
+    for (const type of ['mouseDown', 'mouseUp']) w.webContents.sendInputEvent({ type, x: 640, y: 360, button: 'left', clickCount: 1 });
+  };
+  try {
+    const nav = w.loadURL(url, { userAgent: BROWSER_UA }).catch(() => {});
+    await Promise.race([nav, new Promise((r) => setTimeout(r, 15000))]);
+    loaded = true;
+    const start = Date.now();
+    let kicks = 0; let playSeen = 0;
+    while (Date.now() - start < 20000) {
+      if (kicks < 4 && Date.now() - start > kicks * 3000) { kick(); kicks++; }
+      await new Promise((r) => setTimeout(r, 500));
+      if (found.size && Date.now() - lastFound > 2500) break; // got it, and nothing new for 2.5 s
+      // A video is plainly playing but no file shows up (streamed in pieces): stop waiting, it can be recorded.
+      if (!found.size && Date.now() - start > 5000 && !w.isDestroyed()) {
+        let v = null; try { v = await w.webContents.executeJavaScript(PROBE_VIDEO_JS, true); } catch {}
+        playSeen = v ? playSeen + 1 : 0;
+        if (playSeen >= 3) break;
+      }
+    }
+    const finalUrl = w.isDestroyed() ? url : (w.webContents.getURL() || url);
+    const title = w.isDestroyed() ? '' : w.getTitle();
+    // Is a video actually playing somewhere on the page (any frame)? Then it can at least be recorded.
+    let playing = null;
+    if (!w.isDestroyed()) {
+      for (const f of w.webContents.mainFrame.framesInSubtree) {
+        try { const v = await f.executeJavaScript(PROBE_VIDEO_JS, true); if (v && (!playing || v.a > playing.a)) playing = v; } catch {}
+      }
+    }
+    // Hand the page's cookies to the engine (Netscape cookie file in the private temp folder).
+    let cookieFile = null;
+    try {
+      const cookies = await ses.cookies.get({});
+      if (cookies.length) {
+        const dir = path.join(app.getPath('temp'), 'swiftcipher'); fs.mkdirSync(dir, { recursive: true });
+        cookieFile = path.join(dir, `cookies-${Date.now()}.txt`);
+        fs.writeFileSync(cookieFile, '# Netscape HTTP Cookie File\n' + cookies.map((c) => [
+          c.hostOnly ? c.domain.replace(/^\./, '') : (c.domain.startsWith('.') ? c.domain : `.${c.domain}`),
+          c.hostOnly ? 'FALSE' : 'TRUE', c.path || '/', c.secure ? 'TRUE' : 'FALSE',
+          Math.round(c.expirationDate || (Date.now() / 1000 + 86400)), c.name, c.value].join('\t')).join('\n') + '\n');
+      }
+    } catch {}
+    return { media: [...found.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]).slice(0, 6), title, finalUrl, cookieFile, playing };
+  } catch {
+    return { media: [], title: '', finalUrl: url, cookieFile: null, playing: null };
+  } finally {
+    if (!w.isDestroyed()) w.destroy();
+    ses.clearStorageData().catch(() => {});
+  }
+}
+
+// ---------- record what plays (the general rule for any video) ----------
+// If a video plays on the page, it can be saved: open the page in a hidden window, find the biggest playing
+// <video> in any frame (embedded players from other sites included), restart it from the beginning and record
+// it straight from the player (picture + sound) while it plays. Nothing is heard: the window's sound is muted at
+// the output, which doesn't affect the recording. Runs at normal speed. Copy-protected (DRM) video records black
+// and can't be saved this way. The recording is turned into a normal MP4 (or MP3) with ffmpeg.
+const PROBE_VIDEO_JS = `(() => { let b = null; for (const v of document.querySelectorAll('video')) {
+  const a = (v.videoWidth || 0) * (v.videoHeight || 0);
+  if (a > 0 && (!b || a > b.a)) b = { a, w: v.videoWidth, h: v.videoHeight, dur: isFinite(v.duration) ? v.duration : 0, poster: v.poster || '' }; }
+  return b; })()`;
+// The hidden copy plays RATE times faster while it is recorded; the finished file is slowed back to
+// normal speed, so saving takes about 1/RATE of the video's length. Recording pauses while the video
+// buffers, so a slow connection doesn't leave frozen moments in the file.
+const RECORD_SPEED = 4; // browsers keep the sound only up to 4x
+const startRecordJs = (RATE) => `(async () => {
+  const RATE = ${Number(RATE) || 1};
+  const v = [...document.querySelectorAll('video')].filter((x) => x.videoWidth > 0)
+    .sort((a, b) => b.videoWidth * b.videoHeight - a.videoWidth * a.videoHeight)[0];
+  if (!v) return { error: 'no video' };
+  try { v.pause(); v.currentTime = 0; } catch {}
+  v.muted = false; v.volume = 1; v.loop = false;
+  try { v.preservesPitch = false; } catch {}
+  const keepRate = () => { if (v.playbackRate !== RATE) try { v.playbackRate = RATE; v.defaultPlaybackRate = RATE; } catch {} };
+  keepRate(); v.addEventListener('ratechange', keepRate);
+  let stream; try { stream = v.captureStream(); } catch (e) { return { error: String(e) }; }
+  const mt = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
+  const rec = new MediaRecorder(stream, { mimeType: mt, audioBitsPerSecond: 192000,
+    videoBitsPerSecond: Math.min(40e6, Math.max(3e6, v.videoWidth * v.videoHeight * 5) * RATE) });
+  const chunks = []; let done = false; let err = '';
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onerror = (e) => { err = String((e && e.error) || e); };
+  rec.onstop = () => { done = true; };
+  v.addEventListener('ended', () => { try { rec.stop(); } catch {} }, { once: true });
+  v.addEventListener('waiting', () => { try { if (rec.state === 'recording') rec.pause(); } catch {} });
+  v.addEventListener('playing', () => { try { if (rec.state === 'paused') rec.resume(); } catch {} });
+  window.__scTake = async () => {
+    keepRate();
+    if (v.paused && !v.ended && rec.state !== 'inactive') v.play().catch(() => {});
+    const parts = chunks.splice(0); let b64 = '';
+    if (parts.length) { const u = new Uint8Array(await new Blob(parts).arrayBuffer()); let s = '';
+      for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); b64 = btoa(s); }
+    return { b64, t: v.currentTime, dur: isFinite(v.duration) ? v.duration : 0, done, err };
+  };
+  window.__scStop = () => { try { if (rec.state !== 'inactive') rec.stop(); } catch {} };
+  rec.start(1000);
+  await v.play().catch((e) => { err = String(e); });
+  keepRate();
+  return { ok: true, w: v.videoWidth, h: v.videoHeight, rate: v.playbackRate };
+})()`;
+
+// ---- Pull the video out of the page (fast, original quality) ----
+// capture-preload.js notes the data the page gives its player. PUMP_JS reports it and keeps the player
+// loading ahead (it jumps to the end of what is already loaded, so the next pieces are fetched at once:
+// the speed is the internet's, not the video's length).
+// Finds the main (biggest) video and the data that feeds it: a whole file (Blob) or its streamed tracks.
+const SC_MAIN_JS = `const S = window.__sc;
+  const v = [...document.querySelectorAll('video')].sort((a, b) => (b.videoWidth * b.videoHeight) - (a.videoWidth * a.videoHeight))[0];
+  const src = v && (v.currentSrc || v.src); const o = src ? S.urls.get(src) : null;
+  const tracks = S.tracks.filter((x) => x.size > 0 && (!o || x.ms === o));
+  const blob = (o instanceof Blob) ? o : (o ? null : S.blobs.reduce((m, b) => (b.size > (m ? m.size : 0) ? b : m), null));
+  const bytes = tracks.reduce((n, x) => n + x.size, 0);`;
+const PUMP_JS = `(() => { if (!window.__sc) return null; ${SC_MAIN_JS}
+  let t = 0, end = 0, dur = 0, ended = false;
+  if (v) {
+    t = v.currentTime; dur = isFinite(v.duration) ? v.duration : 0; ended = v.ended;
+    try { v.muted = true; if (v.paused && !v.ended) v.play().catch(() => {}); } catch {}
+    const b = v.buffered; for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 1) end = Math.max(end, b.end(i));
+    if (tracks.length && end - t > 1.5 && !ended) { try { v.currentTime = end - 0.5; } catch {} }
+  }
+  return { t, end, dur, ended, eos: !!S.eos, bytes, tracks: tracks.length, blob: blob ? blob.size : 0, drm: S.drm }; })()`;
+const PREP_JS = `(() => { ${SC_MAIN_JS}
+  if (blob && blob.size > 0 && blob.size >= bytes) S.ready = [blob];
+  else {
+    // One track per kind (picture, sound): the biggest, in case a player switched tracks.
+    const pick = new Map();
+    for (const x of tracks) { const k = /^audio/i.test(x.mime) ? 'a' : 'v'; if (!pick.has(k) || pick.get(k).size < x.size) pick.set(k, x); }
+    S.ready = [...pick.values()].map((x) => new Blob(x.parts, { type: x.mime }));
+  }
+  return S.ready.map((b) => ({ mime: b.type, size: b.size })); })()`;
+const sliceJs = (i, off, len) => `(async () => { const b = window.__sc.ready[${i}].slice(${off}, ${off + len});
+  const u = new Uint8Array(await b.arrayBuffer()); let s = '';
+  for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000));
+  return btoa(s); })()`;
+
+// Returns the saved file(s) (video and sound may be separate), or null if this page can't be pulled.
+async function pullFromPage(frame, tmp, isStopped, progress) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const t0 = Date.now(); let lastGrow = Date.now(); let lastEnd = -1; let lastBytes = -1;
+  for (;;) {
+    if (isStopped()) throw new Error('cancelled');
+    const s = await frame.executeJavaScript(PUMP_JS, true).catch(() => null);
+    if (!s || s.drm) return null; // couldn't watch this frame, or the video is DRM-protected
+    if (s.blob > 0 && s.blob >= s.bytes) break; // the whole file is already in the page
+    if (!s.tracks) { if (Date.now() - t0 > 6000) return null; await sleep(500); continue; }
+    const grew = s.end > lastEnd + 0.01 || s.bytes > lastBytes;
+    if (grew) { lastGrow = Date.now(); lastEnd = s.end; lastBytes = s.bytes; }
+    if (s.eos) break; // the player says the whole video has been given to it
+    // At the end without that signal: wait until the last pieces have stopped arriving.
+    if ((s.ended || (s.dur > 0 && s.end >= s.dur - 0.6)) && Date.now() - lastGrow > 2500) break;
+    if (Date.now() - lastGrow > 25000) { if (s.dur > 0 && s.end >= s.dur * 0.97) break; return null; }
+    progress(s.dur > 0 ? Math.min(99, (s.end / s.dur) * 100) : null);
+    await sleep(400);
+  }
+  const items = await frame.executeJavaScript(PREP_JS, true).catch(() => null);
+  if (!items?.length) return null;
+  const files = [];
+  const STEP = 8 * 1024 * 1024;
+  for (let i = 0; i < items.length; i++) {
+    const file = path.join(tmp, `pulled-${i}.part`);
+    const fd = fs.openSync(file, 'w');
+    try {
+      for (let off = 0; off < items[i].size; off += STEP) {
+        if (isStopped()) throw new Error('cancelled');
+        const b64 = await frame.executeJavaScript(sliceJs(i, off, STEP), true);
+        fs.writeSync(fd, Buffer.from(b64, 'base64'));
+      }
+    } finally { fs.closeSync(fd); }
+    files.push(file);
+  }
+  return files;
+}
+
+function safeName(s) {
+  return String(s || 'Video').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'Video';
+}
+
+// Looks like the yt-dlp process to startDownload: prints the same progress lines ([SC]…, [CFDONE]…), emits
+// 'close', and stop() ends it. So cancelling, refunds, history and "Premium ended" all work unchanged.
+function recordProc({ pageUrl, title, kind, outDir, tmp }) {
+  const { EventEmitter } = require('events');
+  const { PassThrough } = require('stream');
+  const p = new EventEmitter();
+  p.stdout = new PassThrough(); p.stderr = new PassThrough(); p.pid = 0;
+  let stopped = false;
+  p.stop = () => { stopped = true; };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fail = (msg) => { throw Object.assign(new Error(msg), { friendly: true }); };
+  (async () => {
+    let code = 1; let w = null; let ses = null; let fd = null;
+    try {
+      ses = session.fromPartition(`rec-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      ses.setUserAgent(BROWSER_UA);
+      ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+      ses.on('will-download', (e) => e.preventDefault());
+      // Full-HD sized, so players pick their HD picture.
+      w = new BrowserWindow({ show: false, width: 1920, height: 1080, useContentSize: true,
+        webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true,
+          // Notes the video data the page gives its player (every frame), so it can be saved directly.
+          preload: path.join(__dirname, 'capture-preload.js'), nodeIntegrationInSubFrames: true,
+          backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required', webSecurity: false } });
+      w.webContents.setAudioMuted(true);
+      w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      let loaded = false;
+      w.webContents.on('will-navigate', (e) => { if (loaded) e.preventDefault(); });
+      await Promise.race([w.loadURL(pageUrl, { userAgent: BROWSER_UA }).catch(() => {}), sleep(20000)]);
+      loaded = true;
+      p.stdout.write('[SC]0%|starting the video|NA|NA|NA\n');
+
+      // Find the frame with the biggest playing video (start players the same way a viewer would).
+      let frame = null; let best = null;
+      for (let i = 0; i < 30 && !frame && !stopped; i++) {
+        if (i % 3 === 0) {
+          for (const f of w.webContents.mainFrame.framesInSubtree) {
+            f.executeJavaScript(`(() => { for (const v of document.querySelectorAll('video')) { try { v.muted = true; v.play().catch(() => {}); } catch {} }
+              const b = document.querySelector('[class*="play" i],[aria-label*="play" i],.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid');
+              if (b) try { b.click(); } catch {} })()`, true).catch(() => {});
+          }
+          for (const type of ['mouseDown', 'mouseUp']) w.webContents.sendInputEvent({ type, x: 640, y: 360, button: 'left', clickCount: 1 });
+        }
+        await sleep(1000);
+        for (const f of w.webContents.mainFrame.framesInSubtree) {
+          try { const v = await f.executeJavaScript(PROBE_VIDEO_JS, true); if (v && (!best || v.a > best.a)) { best = v; frame = f; } } catch {}
+        }
+      }
+      if (stopped) fail('cancelled');
+      if (!frame) fail("The video on this page didn't start, so it couldn't be saved.");
+
+      // FAST WAY: take the video data the page itself handed to its player (original quality, as fast as
+      // the internet allows). Only if that isn't possible is the video recorded while it plays.
+      let inputs = null; let rate = 1; let pulled = false;
+      const got = await pullFromPage(frame, tmp, () => stopped, (pct) =>
+        p.stdout.write(`[SC]${pct == null ? 'NA' : pct.toFixed(1) + '%'}|pulling the video from the page|NA|NA|NA\n`)).catch((e) => {
+        if (e.message === 'cancelled') throw e;
+        return null;
+      });
+      if (got?.length) { inputs = got; pulled = true; }
+
+      if (!inputs) {
+        // Last resort: record it as it plays, at 2x (higher speeds make hidden players freeze or drop frames).
+        const want = Math.min(RECORD_SPEED, 2);
+        const st0 = await frame.executeJavaScript(startRecordJs(want), true).catch((e) => ({ error: String(e) }));
+        if (!st0 || st0.error) fail("This video is protected and can't be saved.");
+        rate = st0.rate > 0 && Math.abs(st0.rate - want) < 0.01 ? want : 1; // a player that refuses: normal speed
+
+        const part = path.join(tmp, 'recording.part');
+        fd = fs.openSync(part, 'w');
+        let lastT = -1; let stuck = 0; let done = false;
+        const started = Date.now();
+        while (!stopped && !done) {
+          await sleep(1000);
+          const st = await frame.executeJavaScript('window.__scTake ? window.__scTake() : null', true).catch(() => null);
+          if (!st) fail('The page stopped playing the video.');
+          if (st.b64) fs.writeSync(fd, Buffer.from(st.b64, 'base64'));
+          if (st.err && !st.b64 && lastT < 0) fail("This video is protected and can't be saved.");
+          done = st.done;
+          stuck = st.t > lastT + 0.05 ? 0 : stuck + 1;
+          lastT = Math.max(lastT, st.t);
+          if (stuck > 90) fail('The video stopped playing (the connection may be too slow). Please try again.');
+          if (Date.now() - started > 4 * 3600 * 1000) break; // 4-hour safety limit
+          const pct = st.dur > 0 ? Math.min(99.5, (st.t / st.dur) * 100) : null;
+          const left = st.dur > 0 ? Math.max(0, Math.round((st.dur - st.t) / rate)) : null;
+          const eta = left == null ? 'NA' : `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+          p.stdout.write(`[SC]${pct == null ? 'NA' : pct.toFixed(1) + '%'}|${rate > 1 ? `saving at ${rate}x speed` : 'recording as it plays'}|${eta}|NA|NA\n`);
+        }
+        if (stopped && !done) {
+          // Cancelled (or Premium ended): nothing is kept.
+          fail('cancelled');
+        }
+        // Stopped by the 4-hour limit: keep what was recorded.
+        await frame.executeJavaScript('window.__scStop && window.__scStop()', true).catch(() => {});
+        for (let i = 0; i < 5; i++) {
+          await sleep(400);
+          const st = await frame.executeJavaScript('window.__scTake ? window.__scTake() : null', true).catch(() => null);
+          if (st?.b64) fs.writeSync(fd, Buffer.from(st.b64, 'base64'));
+          if (st?.done) break;
+        }
+        fs.closeSync(fd); fd = null;
+        if (!fs.statSync(part).size) fail("This video is protected and can't be saved.");
+        inputs = [part];
+      }
+      if (!w.isDestroyed()) w.destroy();
+
+      // Turn it into a normal file in the download folder.
+      p.stdout.write('[SC]100%|finishing|NA|NA|NA\n');
+      const ext = kind === 'audio' ? '.mp3' : '.mp4';
+      let out = path.join(outDir, safeName(title) + ext);
+      for (let n = 2; fs.existsSync(out); n++) out = path.join(outDir, `${safeName(title)} (${n})${ext}`);
+      const ffArgs = (copy) => {
+        const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+        for (const f of inputs) args.push(...(pulled ? [] : ['-f', 'webm']), '-i', f);
+        for (let i = 0; i < inputs.length; i++) args.push('-map', `${i}`);
+        // Slow a sped-up recording back to normal: picture timing x rate, sound back to its true pitch and speed.
+        const af = rate > 1 ? ['-af', `asetrate=${Math.round(48000 / rate)},aresample=48000`] : [];
+        const vf = rate > 1 ? ['-vf', `setpts=PTS*${rate}`, '-fps_mode', 'vfr'] : [];
+        if (kind === 'audio') args.push('-vn', ...af, '-c:a', 'libmp3lame', '-q:a', '0', out);
+        else if (copy) args.push('-c', 'copy', '-movflags', '+faststart', out); // pulled data: kept exactly as sent (HD stays HD)
+        else args.push(...vf, ...af, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart', out);
+        return args;
+      };
+      const runFf = (args) => new Promise((resolve) => {
+        const ff = spawn(path.join(BUNDLED_BIN, 'ffmpeg.exe'), args, { windowsHide: true });
+        p.stop = () => { stopped = true; try { ff.kill(); } catch {} };
+        ff.on('close', (c) => resolve(c === 0)); ff.on('error', () => resolve(false));
+      });
+      let ok = await runFf(ffArgs(pulled && kind !== 'audio'));
+      if (!ok && pulled && kind !== 'audio' && !stopped) ok = await runFf(ffArgs(false)); // codec MP4 can't hold: convert
+      if (stopped) { try { fs.rmSync(out, { force: true }); } catch {} fail('cancelled'); }
+      if (!ok) { try { fs.rmSync(out, { force: true }); } catch {} fail("The recording couldn't be saved. Please try again."); }
+      p.stdout.write(`[CFDONE]${out}\n`);
+      code = 0;
+    } catch (e) {
+      if (e.message !== 'cancelled') p.stderr.write(`ERROR: ${e.friendly ? e.message : "The video couldn't be saved. Please try again."}\n`);
+    } finally {
+      if (fd != null) try { fs.closeSync(fd); } catch {}
+      if (w && !w.isDestroyed()) w.destroy();
+      if (ses) ses.clearStorageData().catch(() => {});
+      p.stdout.end();
+      setTimeout(() => p.emit('close', code), 100); // after the last lines have been read
+    }
+  })();
+  return p;
+}
+
+// Works out how to download a link and what it contains. Never throws.
+async function resolveInfo(url) {
+  if (!/^https?:\/\//i.test(url)) return { error: "That doesn't look like a valid link. It should start with http:// or https://" };
+  let r = await probe(url);
+  let route = null; let pageTitle = '';
+  if (r.code !== 0 && !HOPELESS.test(r.stderr)) {
+    const first = r;
+    const imp = ['--impersonate', 'chrome'];
+    // A known site said "sign in / not a bot / private": retrying the same way won't help,
+    // so skip straight to opening the page in the hidden browser.
+    const known = /^ERROR: \[(?!generic\])[^\]]+\]/im.test(first.stderr) && /sign in|not a bot|login|log in|cookies/i.test(first.stderr);
+    // Ask again as a browser and read the page itself at the same time (saves waiting for one, then the other).
+    const [ri, page] = known ? [first, { title: '', finalUrl: url, media: [], frames: [] }]
+      : await Promise.all([probe(url, imp), sniffPage(url).catch(() => ({ title: '', finalUrl: url, media: [], frames: [] }))]);
+    r = ri;
+    if (r.code === 0) route = { target: url, extra: imp };
+    else {
+      pageTitle = page.title;
+      const hdr = ['--referer', page.finalUrl, '--add-headers', `User-Agent:${BROWSER_UA}`];
+      for (const c of [...page.media, ...page.frames].slice(0, 4)) {
+        for (const extra of [hdr, [...hdr, ...imp]]) {
+          const t = await probe(c, extra);
+          if (t.code === 0) { r = t; route = { target: c, extra }; break; }
+        }
+        if (route) break;
+      }
+      let cap = null;
+      if (!route) {
+        cap = await browserCapture(url);
+        if (cap.title) pageTitle = pageTitle || cap.title;
+        // First choice: download the link directly (full quality, fast), now with the cookies the page
+        // gave a normal visitor. This often clears "confirm you're not a bot" checks.
+        if (cap.cookieFile) {
+          for (const extra of [['--cookies', cap.cookieFile], ['--cookies', cap.cookieFile, ...imp]]) {
+            const t = await probe(url, extra);
+            if (t.code === 0) { r = t; route = { target: url, extra }; break; }
+          }
+        }
+        const base = ['--referer', cap.finalUrl, '--add-headers', `User-Agent:${BROWSER_UA}`, ...(cap.cookieFile ? ['--cookies', cap.cookieFile] : [])];
+        for (const c of route ? [] : cap.media) {
+          for (const extra of [base, [...base, ...imp]]) {
+            const t = await probe(c, extra);
+            if (t.code !== 0) continue;
+            // A picture-only stream (no sound) isn't the video the person sees: record it instead.
+            let d0 = null; try { d0 = JSON.parse(t.stdout); } catch {}
+            const fm = (d0?.formats?.length ? d0.formats : [d0 || {}]);
+            if (cap.playing && fm.every((f) => f.acodec === 'none' && f.vcodec && f.vcodec !== 'none')) break;
+            r = t; route = { target: c, extra }; break;
+          }
+          if (route) break;
+        }
+      }
+      // The general rule: a video plays on this page, so save it by recording it as it plays.
+      if (!route && cap?.playing) {
+        const host = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+        routes.set(url, { record: true, pageUrl: url });
+        infoCache.set(url, { type: 'video' });
+        return {
+          type: 'video',
+          title: pageTitle || cap.title || host || 'Video',
+          uploader: '',
+          duration: Math.round(cap.playing.dur || 0),
+          thumbnail: /^https?:/i.test(cap.playing.poster || '') ? cap.playing.poster : '',
+          site: host,
+          url,
+          heights: cap.playing.h ? [cap.playing.h] : [],
+          hasVideo: true,
+          recorded: true, // saved by recording while it plays (takes as long as the video)
+        };
+      }
+      if (!route) {
+        r = first;
+        if (/HTTP Error 40[4]|HTTP Error 410/i.test(first.stderr)) return { error: friendlyError(first.stderr) };
+        // Nothing playable on the page at all: say so plainly instead of "unsupported".
+        if (/Unsupported URL|No video formats|Unable to extract|HTTP Error 40[34]/i.test(first.stderr)) {
+          return { error: "We couldn't find a video on this page. Open the page, start the video playing, then copy the link from the address bar, or use the site's Share → Copy link button." };
+        }
+      }
+    }
+  }
+  if (r.code !== 0) return { error: friendlyError(r.stderr) };
+  let d;
+  try { d = JSON.parse(r.stdout); } catch { return { error: 'Could not read video details. Please try again.' }; }
+  if (route) routes.set(url, route); else routes.delete(url);
+  // Media found inside a page: show the page's own title, not a file name.
+  if (route && route.target !== url && pageTitle && /^generic$/i.test(d.extractor_key || d.extractor || '')) d.title = pageTitle;
+  const site = route && route.target !== url ? (new URL(url).hostname.replace(/^www\./, '')) : (d.extractor_key || d.extractor || '');
+
+  if (d._type === 'playlist') {
+    const entries = d.entries || [];
+    // Remember how many videos it has; the download charges one per video (decided here, never by the window).
+    infoCache.set(url, { type: 'playlist', count: d.playlist_count || entries.length || 0 });
+    const first = entries.find((e) => e && (e.thumbnail || (e.thumbnails && e.thumbnails.length)));
+    return {
+      type: 'playlist',
+      title: d.title || pageTitle || 'Playlist',
+      uploader: d.uploader || d.channel || '',
+      count: d.playlist_count || entries.length,
+      thumbnail: bestThumb(d) || (first && bestThumb(first)) || '',
+      site,
+      url, // always the link the user pasted; the route above says how to fetch it
+    };
+  }
+
+  // Keep what was found, so pressing Download starts at once instead of looking the video up again.
+  let infoFile = null;
+  if (d.formats?.length) {
+    try {
+      const dir = path.join(app.getPath('temp'), 'swiftcipher'); fs.mkdirSync(dir, { recursive: true });
+      infoFile = path.join(dir, `info-${crypto.createHash('sha1').update(url).digest('hex').slice(0, 16)}.json`);
+      fs.writeFileSync(infoFile, r.stdout);
+    } catch { infoFile = null; }
+  }
+  infoCache.set(url, { type: 'video', infoFile, at: Date.now() });
+  const formats = d.formats || [];
+  const heights = [...new Set(formats
+    .filter((f) => f.height && f.vcodec !== 'none')
+    .map((f) => f.height))].sort((a, b) => b - a);
+  const hasVideo = heights.length > 0 || (d.vcodec !== 'none' && formats.some((f) => f.vcodec !== 'none'));
+  // Rough file size for each quality (shown in the menu, so people on slow internet can pick a smaller HD).
+  const fsize = (f) => f.filesize || f.filesize_approx || (f.tbr && d.duration ? f.tbr * d.duration * 125 : 0);
+  // The engine lists formats worst -> best; among equals the download prefers MP4/M4A, so take the last of those.
+  const pickBest = (list) => (list.length ? list[list.length - 1] : null);
+  const audios = formats.filter((f) => f.vcodec === 'none' && f.acodec && f.acodec !== 'none');
+  const bestAudio = pickBest(audios.filter((f) => f.ext === 'm4a')) || pickBest(audios);
+  const sizes = {};
+  for (const h of heights) {
+    const at = formats.filter((f) => f.height === h && f.vcodec !== 'none');
+    const v = pickBest(at.filter((f) => f.ext === 'mp4')) || pickBest(at);
+    const total = v ? fsize(v) + (v.acodec && v.acodec !== 'none' ? 0 : (bestAudio ? fsize(bestAudio) : 0)) : 0;
+    if (total > 0) sizes[h] = Math.round(total);
+  }
+  return {
+    type: 'video',
+    sizes,
+    title: d.title || d.id || pageTitle || 'Video',
+    uploader: d.uploader || d.channel || d.uploader_id || '',
+    duration: d.duration || 0,
+    thumbnail: bestThumb(d),
+    site,
+    url,
+    heights,
+    hasVideo,
+  };
+}
+
 function bestThumb(d) {
   if (d.thumbnail) return d.thumbnail;
   const t = (d.thumbnails || []).filter((x) => x.url && /^https?:/.test(x.url));
@@ -213,24 +919,54 @@ function bestThumb(d) {
 
 // ---------- downloads ----------
 
-function startDownload(opts) {
+// True if a finished video/audio stream is sitting in a download's temp folder (ignores unfinished
+// .part pieces and cover images).
+function hadCompletePart(dir) {
+  try {
+    return fs.readdirSync(dir, { recursive: true }).some((f) => {
+      const name = String(f).toLowerCase();
+      if (/\.part|\.ytdl$|\.(jpe?g|png|webp)$/.test(name)) return false;
+      try { const st = fs.statSync(path.join(dir, String(f))); return st.isFile() && st.size > 0; } catch { return false; }
+    });
+  } catch { return false; }
+}
+
+function startDownload(opts, useId, free = false) {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const dir = settings.folder;
   fs.mkdirSync(dir, { recursive: true });
+  // Unfinished pieces (separate video/audio streams, .part files) go to a private temp folder that
+  // is deleted if the download doesn't finish, so a cancelled download leaves nothing usable behind.
+  const tmp = path.join(app.getPath('temp'), 'swiftcipher', id);
+  fs.mkdirSync(tmp, { recursive: true });
+  const cleanup = () => fs.rm(tmp, { recursive: true, force: true }, () => {});
+  // A free download is given back only if the video never finished downloading: nothing saved, and no part
+  // (video, audio or playlist item) ever reached 100%. Cancelling after that still counts. Asked once per
+  // download (the server also refuses repeats and caps refunds).
+  const giveBack = () => {
+    if (job.refundAsked || !useId || !account || files.length || job.gotFull) return null;
+    job.refundAsked = true;
+    return account.refund(useId);
+  };
 
   const args = [
     ...baseArgs(),
     '--newline', '--progress', '--no-simulate', '--no-mtime', '--no-warnings',
-    '-P', dir,
+    // Fetch 8 pieces of the video at the same time (most sites send videos in pieces): much faster.
+    '--concurrent-fragments', '8',
+    '-P', dir, '-P', `temp:${tmp}`,
     '--progress-template',
-    'download:[CF]%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.playlist_autonumber)s|%(info.playlist_count)s',
+    'download:[SC]%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(info.playlist_autonumber)s|%(info.playlist_count)s',
     '--print', 'after_move:[CFDONE]%(filepath)s',
   ];
 
   if (opts.playlist) {
     args.push('--yes-playlist', '-o', '%(playlist_title).80B/%(playlist_index)03d - %(title).120B.%(ext)s');
+    if (opts.maxItems > 0) args.push('--playlist-items', `1:${opts.maxItems}`);
   } else {
-    args.push('--no-playlist', '-o', '%(title).150B [%(id)s].%(ext)s');
+    // One video. "--no-playlist" alone isn't enough: on a link that is only a playlist (or a post with
+    // several videos) it would still fetch them all, so "--playlist-items 1" keeps it to one.
+    args.push('--no-playlist', '--playlist-items', '1', '-o', '%(title).150B [%(id)s].%(ext)s');
   }
 
   if (opts.kind === 'audio') {
@@ -243,13 +979,25 @@ function startDownload(opts) {
     // Highest resolution first; among equals prefer MP4/M4A so files play everywhere.
     args.push('-S', 'res,ext:mp4:m4a', '--merge-output-format', 'mp4', '--embed-metadata');
   }
-  args.push('--', opts.url);
-
-  const proc = spawn(ytdlpPath(), args, { env: engineEnv(), windowsHide: true });
-  const job = { proc, cancelled: false };
-  jobs.set(id, job);
+  const route = routes.get(opts.url);
+  if (route && !route.record) args.push(...route.extra);
+  // The video was looked up a moment ago: reuse those details (saves the engine a second lookup, often
+  // 5-10 s). Video links expire after a while, so only within 20 minutes.
+  const known = infoCache.get(opts.url);
+  if (!opts.playlist && known?.infoFile && Date.now() - known.at < 20 * 60 * 1000 && fs.existsSync(known.infoFile)) {
+    args.push('--load-info-json', known.infoFile);
+  } else {
+    args.push('--', route && !route.record ? route.target : opts.url);
+  }
 
   const files = [];
+  // The general rule (any page where a video plays): record it as it plays instead of running the engine.
+  const proc = route?.record
+    ? recordProc({ pageUrl: route.pageUrl, title: opts.title, kind: opts.kind, outDir: dir, tmp })
+    : spawn(ytdlpPath(), args, { env: engineEnv(), windowsHide: true });
+  const job = { proc, cancelled: false, free, tmp, giveBack };
+  jobs.set(id, job);
+
   let stderr = '';
   let buf = '';
 
@@ -269,9 +1017,10 @@ function startDownload(opts) {
       send('dl-progress', { id, status: 'processing', done: files.length });
       return;
     }
-    if (line.startsWith('[CF]')) {
+    if (line.startsWith('[SC]')) {
       const [pct, speed, eta, idx, count] = line.slice(4).split('|').map((s) => s.trim());
       const percent = parseFloat(pct);
+      if (percent >= 100) job.gotFull = true;
       send('dl-progress', {
         id,
         status: 'downloading',
@@ -284,17 +1033,27 @@ function startDownload(opts) {
     }
   }
 
+  // 'error' (the engine couldn't start) can be followed by 'close': only the first one is handled.
   proc.on('close', (code) => {
+    if (job.ended) return;
+    job.ended = true;
     if (buf) handleLine(buf);
     jobs.delete(id);
-    if (job.cancelled) {
-      send('dl-finished', { id, status: 'cancelled' });
+    // A failed download with saved details: forget them, so "Retry" looks the video up fresh.
+    if (code !== 0 && known?.infoFile) { try { fs.rmSync(known.infoFile, { force: true }); } catch {} infoCache.delete(opts.url); }
+    if (!job.gotFull) job.gotFull = hadCompletePart(tmp);
+    cleanup();
+    if (job.cancelled && !files.length) {
+      giveBack();
+      send('dl-finished', { id, status: 'cancelled', error: job.reason });
       return;
     }
-    if (code === 0 && files.length) {
+    // Finished, or a playlist that was stopped part-way: keep what was saved.
+    if (files.length) {
       const entry = {
         id,
-        title: opts.title || path.basename(files[0]),
+        // "First video only" of a playlist: name it after that video, not the playlist.
+        title: (opts.firstOnly ? '' : opts.title) || path.basename(files[0]),
         kind: opts.kind,
         quality: opts.quality || 'best',
         playlist: !!opts.playlist,
@@ -308,12 +1067,17 @@ function startDownload(opts) {
       saveHistory();
       send('dl-finished', { id, status: 'done', entry });
     } else {
+      giveBack();
       send('dl-finished', { id, status: 'error', error: friendlyError(stderr) });
     }
   });
 
   proc.on('error', (err) => {
+    if (job.ended) return;
+    job.ended = true;
     jobs.delete(id);
+    cleanup();
+    giveBack();
     send('dl-finished', { id, status: 'error', error: `Could not start the download engine: ${err.message}` });
   });
 
@@ -328,7 +1092,7 @@ function createWindow() {
     height: 760,
     minWidth: 760,
     minHeight: 560,
-    title: 'ClipFetch',
+    title: OWNER_PREVIEW ? 'Swift Cipher (owner preview, this computer only)' : 'Swift Cipher',
     backgroundColor: '#0f1115',
     show: false,
     webPreferences: {
@@ -338,6 +1102,7 @@ function createWindow() {
       sandbox: true,
     },
   });
+  if (OWNER_PREVIEW) win.on('page-title-updated', (e) => e.preventDefault()); // keep the "owner preview" label
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.on('focus', () => send('window-focus'));
@@ -350,8 +1115,46 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
 }
 
-// Automated tests run with a separate data folder so they never touch real settings/history.
-if (process.env.CLIPFETCH_USER_DATA) app.setPath('userData', process.env.CLIPFETCH_USER_DATA);
+// ---------- Premium guard ----------
+// The server refuses new downloads the second Premium ends. This also stops Premium downloads that
+// are still running at that moment (e.g. a long playlist), using the server's clock.
+let guardTimer = null;
+
+function stopJob(id, reason) {
+  const job = jobs.get(id);
+  if (!job) return;
+  job.cancelled = true;
+  job.reason = reason;
+  killJob(job);
+}
+
+function stopPremiumJobs() {
+  let stopped = 0;
+  for (const [id, job] of jobs) if (!job.free && !job.cancelled) { stopJob(id, 'Premium ended'); stopped++; }
+  send('premium-ended', { stopped });
+}
+
+function premiumGuard(s) {
+  clearTimeout(guardTimer); guardTimer = null;
+  if (LICENSING_OFF || !s) return;
+  if (!s.subscribed) { if ([...jobs.values()].some((j) => !j.free && !j.cancelled)) stopPremiumJobs(); return; }
+  if (s.unlimited || s.is_admin || !s.sub_expires_at) return;
+  const skew = s.server_time ? Date.now() - new Date(s.server_time).getTime() : 0;
+  const endsAt = new Date(s.sub_expires_at).getTime() + skew;          // expiry on this PC's clock
+  const wait = Math.min(endsAt - Date.now() + 500, 0x7fffffff);
+  guardTimer = setTimeout(async () => {
+    if (Date.now() < endsAt) return premiumGuard(account.status);     // timer cap reached; re-arm
+    try { await account.refreshStatus(); }                             // renewed in time? (re-runs this guard)
+    catch { stopPremiumJobs(); }                                       // can't confirm: it has expired
+  }, Math.max(wait, 0));
+}
+
+// Automated tests (developer copies only) run with a separate data folder so they never touch real settings/history.
+if (!INSTALLED && process.env.SWIFTCIPHER_USER_DATA) app.setPath('userData', process.env.SWIFTCIPHER_USER_DATA);
+
+// Installed copies refuse debugging switches that could be used to tamper with the running app.
+const DEBUG_SWITCHES = ['remote-debugging-port', 'remote-debugging-pipe', 'inspect', 'inspect-brk', 'js-flags'];
+if (INSTALLED && DEBUG_SWITCHES.some((s) => app.commandLine.hasSwitch(s))) app.exit(1);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -360,14 +1163,20 @@ if (!app.requestSingleInstanceLock()) {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const data = app.getPath('userData');
+    await checkOwnerPreview();
+    account = new Account(data);
+    account.onStatus = premiumGuard;
+    await account.init();
     USER_BIN = path.join(data, 'bin');
     SETTINGS_FILE = path.join(data, 'settings.json');
     HISTORY_FILE = path.join(data, 'history.json');
+    // Unfinished pieces left behind if Windows or the app was closed mid-download.
+    try { fs.rmSync(path.join(app.getPath('temp'), 'swiftcipher'), { recursive: true, force: true }); } catch {}
 
     settings = readJson(SETTINGS_FILE, {});
-    if (!settings.folder) settings.folder = path.join(app.getPath('downloads'), 'ClipFetch');
+    if (!settings.folder) settings.folder = path.join(app.getPath('downloads'), 'Swift Cipher');
     history = readJson(HISTORY_FILE, []);
 
     prepareEngine();
@@ -387,10 +1196,18 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
-  app.on('window-all-closed', () => {
+  app.on('window-all-closed', async () => {
+    // Closing the app stops running downloads. Like Cancel, a free download that never finished is
+    // given back (waiting a few seconds at most for the server).
+    const refunds = [];
     for (const job of jobs.values()) {
-      execFile('taskkill', ['/PID', String(job.proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+      job.cancelled = true;
+      killJob(job);
+      if (!job.gotFull) job.gotFull = hadCompletePart(job.tmp);
+      const asked = job.giveBack();
+      if (asked) refunds.push(asked);
     }
+    if (refunds.length) await Promise.race([Promise.allSettled(refunds), new Promise((r) => setTimeout(r, 5000))]);
     app.quit();
   });
 }

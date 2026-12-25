@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.app.Notification
 import android.app.PendingIntent
@@ -33,6 +33,9 @@ class DownloadService : Service() {
     private val slots = Semaphore(2)          // at most 2 downloads at once
     private val activeJobs = AtomicInteger(0)
     private val cancelled = java.util.Collections.synchronizedSet(HashSet<String>())
+    // Downloads where some part (video, audio or a playlist item) fully downloaded: never refunded,
+    // so cancelling after a video has finished downloading still counts as a free download.
+    private val reachedFull = java.util.Collections.synchronizedSet(HashSet<String>())
     private var lastNotify = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -43,10 +46,13 @@ class DownloadService : Service() {
             ACTION_START -> intent.getStringExtra(EXTRA_ID)?.let { id ->
                 goForeground()
                 activeJobs.incrementAndGet()
+                startPremiumGuard()
                 scope.launch {
                     try {
                         slots.withPermit { if (id !in cancelled) run(id) }
                     } finally {
+                        // A failed or cancelled download gives the free download back.
+                        Downloads.get(id)?.let { if (it.status != Status.DONE && it.useId > 0 && id !in reachedFull) Account.refund(it.useId) }
                         if (activeJobs.decrementAndGet() == 0) stopWhenIdle()
                     }
                 }
@@ -54,6 +60,46 @@ class DownloadService : Service() {
         }
         if (activeJobs.get() == 0) stopWhenIdle()
         return START_NOT_STICKY
+    }
+
+    // ---- Premium guard: stop Premium downloads the moment Premium ends (server clock) ----
+    private var guard: kotlinx.coroutines.Job? = null
+
+    private fun startPremiumGuard() {
+        if (guard?.isActive == true) return
+        guard = scope.launch {
+            while (Downloads.items.value.any { it.active && !it.free }) {
+                val s = Account.status
+                val wait = if (s == null || !s.subscribed) 0L
+                    else if (s.unlimited || s.isAdmin) 5 * 60_000L
+                    else {
+                        val end = iso(s.subExpiresAt); val server = iso(s.serverTime)
+                        val skew = if (server != null) System.currentTimeMillis() - server else 0L
+                        if (end == null) 5 * 60_000L else (end + skew - System.currentTimeMillis() + 500).coerceIn(0L, 5 * 60_000L)
+                    }
+                kotlinx.coroutines.delay(wait.coerceAtLeast(1000L))
+                val now = runCatching { Account.refresh() }.getOrNull()
+                val expired = if (now != null) !now.subscribed else {
+                    val st = Account.status
+                    val end = iso(st?.subExpiresAt)
+                    st != null && !st.unlimited && !st.isAdmin && end != null && end < System.currentTimeMillis()
+                }
+                if (expired) {
+                    Downloads.items.value.filter { it.active && !it.free }.forEach { cancel(it.id, "Premium ended") }
+                    break
+                }
+            }
+        }
+    }
+
+    private fun iso(s: String?): Long? = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.parse(s!!.substring(0, 19))!!.time
+    }.getOrNull()
+
+    private fun cancel(id: String, reason: String) {
+        cancel(id)
+        Downloads.update(id) { it.copy(error = reason, detail = reason) }
     }
 
     private fun cancel(id: String) {
@@ -101,14 +147,21 @@ class DownloadService : Service() {
                 Downloads.update(id) { it.copy(status = Status.FAILED, error = Engine.friendlyError(e.message), detail = "") }
             }
         } finally {
+            if (work.walkTopDown().any { f ->
+                    val n = f.name.lowercase()
+                    f.isFile && f.length() > 0 && !n.contains(".part") && !n.endsWith(".ytdl") &&
+                        !Regex("\\.(jpe?g|png|webp)$").containsMatchIn(n)
+                }) reachedFull += id
             work.deleteRecursively()
             notifyProgress(force = true)
         }
     }
 
     private fun buildRequest(item: DownloadItem, work: File): YoutubeDLRequest {
-        val r = YoutubeDLRequest(item.url)
-            .addOption("--newline")
+        val r = YoutubeDLRequest(item.fetchUrl.ifEmpty { item.url })
+        if (item.referer.isNotEmpty()) r.addOption("--referer", item.referer).addOption("--add-headers", "User-Agent:${Engine.BROWSER_UA}")
+        if (item.cookie.isNotEmpty()) r.addOption("--add-headers", "Cookie:${item.cookie}")
+        r.addOption("--newline")
             .addOption("--progress")
             .addOption("--no-simulate")
             .addOption("--no-mtime")
@@ -121,9 +174,13 @@ class DownloadService : Service() {
 
         if (item.playlist) {
             r.addOption("--yes-playlist")
+            if (item.maxItems > 0) r.addOption("--playlist-items", "1:${item.maxItems}")
             r.addOption("-o", "%(playlist_title).80B/%(playlist_index)03d - %(title).100B.%(ext)s")
         } else {
+            // One video. "--no-playlist" alone isn't enough: on a link that is only a playlist (or a post with
+            // several videos) it would still fetch them all, so "--playlist-items 1" keeps it to one.
             r.addOption("--no-playlist")
+            r.addOption("--playlist-items", "1")
             r.addOption("-o", "%(title).120B [%(id)s].%(ext)s")
         }
 
@@ -145,6 +202,7 @@ class DownloadService : Service() {
         if (!line.startsWith(PROGRESS_TAG)) return
         val p = line.removePrefix(PROGRESS_TAG).split("|").map { it.trim() }
         val pct = p.getOrNull(0)?.removeSuffix("%")?.toFloatOrNull() ?: return
+        if (pct >= 100f) reachedFull += id
         val speed = p.getOrNull(1)?.takeUnless { it == "NA" || it == "Unknown" }.orEmpty()
         val eta = p.getOrNull(2)?.takeUnless { it == "NA" || it == "Unknown" }.orEmpty()
         val idx = p.getOrNull(3)?.toIntOrNull()
@@ -229,13 +287,23 @@ class DownloadService : Service() {
         private const val ACTION_CANCEL = "cancel"
         private const val EXTRA_ID = "id"
         private const val NOTIF_ID = 1001
-        private const val PROGRESS_TAG = "[CF]"
+        private const val PROGRESS_TAG = "[SC]"
         private const val DONE_TAG = "[CFDONE]"
 
-        fun start(context: Context, item: DownloadItem) {
+        /** Returns false if Android refused to start it (Android 12+ refuses while Swift Cipher is in the background). */
+        fun start(context: Context, item: DownloadItem): Boolean {
             Downloads.add(item)
             val i = Intent(context, DownloadService::class.java).setAction(ACTION_START).putExtra(EXTRA_ID, item.id)
-            ContextCompat.startForegroundService(context, i)
+            return try {
+                ContextCompat.startForegroundService(context, i)
+                true
+            } catch (e: Exception) {
+                Downloads.update(item.id) {
+                    it.copy(status = Status.FAILED, detail = "",
+                        error = "The download didn't start because Swift Cipher was in the background. Please tap Download again.")
+                }
+                false
+            }
         }
 
         fun cancel(context: Context, id: String) {

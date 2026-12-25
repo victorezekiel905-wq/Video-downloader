@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#020617"/><stop offset="0.7" stop-color="#1e3a8a"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#312e81"/><stop offset="1" stop-color="#020617"/></linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#sky)"/>
+  <g fill="#fff" opacity="0.7"><circle cx="60" cy="40" r="1.5"/><circle cx="150" cy="70" r="1"/><circle cx="300" cy="30" r="1.5"/><circle cx="520" cy="55" r="1"/><circle cx="600" cy="25" r="1.5"/></g>
+  <g fill="#0b1027">
+    <rect x="20" y="170" width="50" height="100"/><rect x="75" y="130" width="40" height="140"/><rect x="120" y="185" width="60" height="85"/>
+    <rect x="185" y="100" width="45" height="170"/><rect x="235" y="150" width="55" height="120"/><rect x="295" y="80" width="38" height="190"/>
+    <rect x="338" y="140" width="64" height="130"/><rect x="408" y="115" width="44" height="155"/><rect x="458" y="165" width="58" height="105"/>
+    <rect x="520" y="125" width="40" height="145"/><rect x="565" y="175" width="60" height="95"/>
+  </g>
+  <g fill="#fbbf24" opacity="0.85">
+    <rect x="84" y="145" width="5" height="7"/><rect x="98" y="170" width="5" height="7"/><rect x="195" y="120" width="5" height="7"/><rect x="210" y="160" width="5" height="7"/>
+    <rect x="303" y="100" width="5" height="7"/><rect x="318" y="140" width="5" height="7"/><rect x="350" y="160" width="5" height="7"/><rect x="380" y="190" width="5" height="7"/>
+    <rect x="418" y="130" width="5" height="7"/><rect x="432" y="175" width="5" height="7"/><rect x="530" y="140" width="5" height="7"/><rect x="545" y="185" width="5" height="7"/>
+  </g>
+  <path d="M0 270 L640 255 L640 290 L0 300Z" fill="#334155"/>
+  <path d="M0 285 L640 272" stroke="#fde047" stroke-width="2" stroke-dasharray="18 14"/>
+  <rect x="0" y="300" width="640" height="60" fill="url(#water)"/>
+  <text x="34" y="66" font-family="Segoe UI Black, Segoe UI" font-weight="900" font-size="50" fill="#fff">CITY NIGHTS</text>
+  <rect x="34" y="82" width="84" height="40" rx="8" fill="#ef4444"/>
+  <text x="76" y="110" text-anchor="middle" font-family="Segoe UI" font-weight="800" font-size="24" fill="#fff">4K</text>
+</svg>

@@ -13,11 +13,11 @@ val keystoreProps = Properties().apply {
 }
 
 android {
-    namespace = "com.clipfetch.app"
+    namespace = "com.swiftcipher.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.clipfetch.app"
+        applicationId = "com.swiftcipher.app"
         minSdk = 24
         targetSdk = 35
         versionCode = 1

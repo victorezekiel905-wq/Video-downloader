@@ -304,6 +304,104 @@ main {
 .path { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .legal { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; }
 
+/* ---------- account ---------- */
+
+.top-actions { display: flex; align-items: center; gap: 14px; }
+.acct { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chip.premium { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.chip.empty { color: var(--danger); }
+.primary.small { padding: 6px 12px; font-size: 13px; }
+#acctEmail { color: var(--muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(10, 12, 18, .55);
+}
+.modal-card {
+  position: relative;
+  width: 100%;
+  max-width: 400px;
+  padding: 26px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .25);
+}
+.modal-card h2 { margin: 0 0 6px; font-size: 20px; }
+.modal-card .muted { margin: 0 0 16px; }
+.modal-close {
+  position: absolute;
+  top: 10px; right: 12px;
+  background: none;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--muted);
+  padding: 4px 8px;
+}
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.stack input {
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 15px;
+}
+.stack input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+#siTabs { display: flex; margin: 4px 0 14px; }
+#siTabs .tab { flex: 1; padding: 8px 14px; }
+#siForgotBtn { align-self: center; font-size: 13px; }
+.form-error { color: var(--danger); min-height: 18px; margin: 10px 0 0; font-size: 13px; }
+.fine { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+
+.price { display: flex; align-items: baseline; gap: 6px; margin: 4px 0 12px; }
+.price strong { font-size: 32px; }
+.price span { color: var(--muted); }
+.perks { margin: 0 0 18px; padding-left: 18px; color: var(--muted); }
+.perks li { margin: 4px 0; }
+.wide { width: 100%; }
+.chip.admin { background: #fef3c7; color: #92400e; border-color: transparent; }
+.chip.stopped { color: var(--danger); border-color: var(--danger); }
+.ghost.small { padding: 6px 12px; font-size: 13px; }
+
+/* admin panel */
+.modal-card.admin-card { max-width: 920px; max-height: calc(100vh - 40px); display: flex; flex-direction: column; }
+.admin-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.admin-tools input {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 14px;
+}
+#adminSearch { flex: 1; min-width: 200px; }
+.admin-days { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+#adminDays { width: 72px; }
+.admin-list-wrap { overflow: auto; flex: 1; min-height: 120px; border: 1px solid var(--border); border-radius: 10px; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.admin-table th {
+  position: sticky; top: 0; background: var(--surface-2); text-align: left; padding: 8px 10px; font-weight: 600;
+}
+.admin-table td { padding: 8px 10px; border-top: 1px solid var(--border); vertical-align: middle; }
+.admin-table td.email { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.admin-table .acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.admin-table .acts button { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+.admin-table .acts .danger { color: var(--danger); }
+.admin-table .empty-row { text-align: center; color: var(--muted); padding: 20px; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-2); }
+.tag.on { background: var(--accent-soft); color: var(--accent); }
+.tag.admin { background: #fef3c7; color: #92400e; }
+.tag.off { color: var(--danger); }
+.waiting { margin-top: 14px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
 /* ---------- toast ---------- */
 
 .toast {

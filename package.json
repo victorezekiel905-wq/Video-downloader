@@ -1,6 +1,6 @@
 {
-  "name": "clipfetch",
-  "productName": "ClipFetch",
+  "name": "swiftcipher",
+  "productName": "Swift Cipher",
   "version": "0.1.0",
   "description": "Download videos and audio from 1,000+ sites",
   "main": "src/main.js",
@@ -8,17 +8,27 @@
     "start": "electron .",
     "dist": "electron-builder --win"
   },
-  "author": "ClipFetch",
+  "author": "Synergy Swift Technology Limited",
   "license": "UNLICENSED",
   "devDependencies": {
     "electron": "^39.0.0",
     "electron-builder": "^26.0.0"
   },
   "build": {
-    "appId": "com.clipfetch.app",
-    "productName": "ClipFetch",
+    "appId": "com.swiftcipher.app",
+    "productName": "Swift Cipher",
+    "executableName": "SwiftCipher",
+    "artifactName": "SwiftCipher-Setup-${version}.${ext}",
     "files": ["src/**/*", "package.json"],
     "extraResources": [{ "from": "bin", "to": "bin" }],
+    "asar": true,
+    "electronFuses": {
+      "runAsNode": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true
+    },
     "win": { "target": "nsis" },
     "nsis": {
       "oneClick": false,

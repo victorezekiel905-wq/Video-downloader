@@ -5,6 +5,14 @@ release/
 
 # Engine binaries (downloaded by scripts/setup.ps1; ffmpeg is over GitHub's 100 MB limit)
 bin/*.exe
+bin/yt-dlp-win/
+
+# Large rendered media (re-made by marketing/pitch-video/render.mjs and music.mjs)
+marketing/**/*.mp4
+marketing/**/*.wav
+
+# Kotlin compiler leftovers
+android/.kotlin/
 
 # Android build output & local config
 android/.gradle/
@@ -23,3 +31,7 @@ android/keystore.properties
 .DS_Store
 Thumbs.db
 .vscode/
+
+# owner-only preview builds (bound to one computer)
+src/owner-preview.json
+dist-preview/

@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Swift Cipher pitch video</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #05060a; }
+  body { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; color: #f1f3f9; -webkit-font-smoothing: antialiased; }
+  #stage { position: absolute; inset: 0; overflow: hidden; }
+  #bg { position: absolute; inset: 0; }
+  .scene { position: absolute; inset: 0; display: none; }
+  .abs { position: absolute; }
+  .center { position: absolute; left: 0; right: 0; text-align: center; }
+  .grad { padding: 0 .04em .14em 0; background: linear-gradient(92deg, #a5b4fc 0%, #c4b5fd 45%, #67e8f9 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .red { color: #fb7185; }
+  .w { display: inline-block; white-space: pre; will-change: transform, opacity; }
+  .label { font-size: 26px; letter-spacing: 8px; text-transform: uppercase; color: #8b93a7; font-weight: 600; }
+  .h1 { font-size: 104px; font-weight: 800; letter-spacing: -2px; line-height: 1.05; }
+  .h2 { font-size: 76px; font-weight: 800; letter-spacing: -1.5px; line-height: 1.08; }
+  .h3 { font-size: 40px; font-weight: 600; color: #c7cbd8; line-height: 1.3; }
+  svg.ic { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* S1 hook */
+  #player { left: 480px; top: 150px; width: 960px; height: 540px; border-radius: 22px; overflow: hidden;
+    background: radial-gradient(120% 90% at 30% 20%, #3b3f58 0%, #1b1d29 55%, #0b0c12 100%); box-shadow: 0 40px 120px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.08); }
+  #player .blur { position: absolute; inset: 0; background: url(thumbs/city.svg) center/cover; filter: blur(26px) brightness(.45) saturate(.6); transform: scale(1.15); }
+  #spinner { left: 420px; top: 210px; width: 120px; height: 120px; }
+  #bufText { left: 0; right: 0; top: 352px; text-align: center; font-size: 26px; color: #cfd3e0; font-weight: 600; }
+  #pbar { left: 40px; right: 40px; bottom: 34px; height: 8px; border-radius: 4px; background: rgba(255,255,255,.18); }
+  #pbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+  #data { right: 120px; top: 760px; width: 380px; padding: 22px 26px; border-radius: 18px; background: rgba(20,22,32,.9); border: 1px solid rgba(255,255,255,.1); }
+  #data .t { font-size: 20px; color: #9aa1ad; font-weight: 600; } #data .v { font-size: 44px; font-weight: 800; margin-top: 4px; }
+  #data .m { height: 10px; border-radius: 5px; background: rgba(255,255,255,.1); margin-top: 12px; overflow: hidden; } #data .m i { display: block; height: 100%; background: #fb7185; }
+  #hookText { top: 770px; left: 150px; width: 1100px; }
+  #hookText .h2 { font-size: 64px; }
+
+  /* S2 pain */
+  .pain { width: 520px; height: 330px; top: 330px; padding: 40px; border-radius: 28px; background: linear-gradient(180deg, rgba(36,20,28,.95), rgba(20,14,20,.95));
+    border: 1px solid rgba(251,113,133,.28); box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+  .pain .icn { width: 76px; height: 76px; padding: 16px; border-radius: 20px; background: rgba(251,113,133,.14); color: #fb7185; }
+  .pain h3 { font-size: 40px; font-weight: 800; margin-top: 28px; letter-spacing: -.5px; }
+  .pain p { font-size: 26px; color: #c2b8c0; margin-top: 12px; line-height: 1.35; }
+  .popup { width: 300px; padding: 18px 20px; border-radius: 12px; background: #fff; color: #111; font-weight: 800; font-size: 24px; box-shadow: 0 20px 50px rgba(0,0,0,.6); }
+  .popup small { display: block; font-size: 15px; font-weight: 600; color: #555; margin-top: 6px; }
+  .popup b { display: inline-block; margin-top: 12px; padding: 8px 16px; border-radius: 8px; background: #16a34a; color: #fff; font-size: 18px; }
+  .popup .x { position: absolute; right: 10px; top: 6px; font-size: 18px; color: #999; }
+
+  /* S3 logo */
+  #logoWrap { left: 0; right: 0; top: 330px; height: 220px; display: flex; align-items: center; justify-content: center; gap: 44px; }
+  #bigLogo { width: 220px; height: 220px; filter: drop-shadow(0 20px 60px rgba(79,70,229,.6)); }
+  #wordmark { font-size: 150px; font-weight: 800; letter-spacing: -4px; }
+  #tagline { top: 640px; font-size: 48px; font-weight: 600; color: #d4d8e6; }
+  #tagline2 { top: 716px; font-size: 34px; color: #8b93a7; }
+  #ring { left: 960px; top: 440px; width: 10px; height: 10px; border-radius: 50%; border: 3px solid rgba(165,180,252,.6); }
+
+  /* S4 how + persistent laptop */
+  #laptop { left: 0; top: 0; width: 1120px; height: 760px; display: none; transform-origin: 0 0; }
+  #laptop .lid { position: absolute; left: 0; top: 0; width: 1120px; height: 720px; border-radius: 26px; background: #1b1d24; border: 2px solid #34384a; box-shadow: 0 50px 140px rgba(0,0,0,.65); }
+  #laptop .scr { position: absolute; left: 26px; top: 24px; width: 1068px; height: 672px; border-radius: 10px; overflow: hidden; background: #0f1115; }
+  #laptop .bar { position: absolute; left: 0; right: 0; top: 0; height: 32px; background: #191c24; display: flex; align-items: center; padding-left: 14px; gap: 8px; font-size: 14px; color: #aab; }
+  #laptop .bar img { width: 16px; height: 16px; }
+  #laptop .bar .dots { margin-left: auto; display: flex; gap: 26px; padding-right: 18px; color: #778; font-size: 16px; }
+  #laptop iframe { position: absolute; left: 0; top: 32px; width: 1068px; height: 640px; border: 0; }
+  #laptop .base { position: absolute; left: -70px; top: 716px; width: 1260px; height: 34px; border-radius: 0 0 30px 30px; background: linear-gradient(180deg, #3a3e4e, #22252f); }
+  #laptop .notch { position: absolute; left: 490px; top: 716px; width: 140px; height: 10px; border-radius: 0 0 10px 10px; background: #15171e; }
+  #howHead { left: 110px; top: 170px; width: 560px; }
+  #howHead .h2 { font-size: 64px; }
+  .step { left: 110px; width: 560px; height: 88px; display: flex; align-items: center; gap: 24px; font-size: 32px; font-weight: 600; color: #8b93a7; }
+  .step .n { width: 60px; height: 60px; border-radius: 50%; flex: none; display: grid; place-items: center; font-size: 28px; font-weight: 800; background: rgba(255,255,255,.06); border: 2px solid rgba(255,255,255,.12); }
+  .step.on { color: #fff; } .step.on .n { background: #4f46e5; border-color: #818cf8; box-shadow: 0 0 30px rgba(99,102,241,.7); }
+  .step.ok .n { background: #16a34a; border-color: #4ade80; box-shadow: 0 0 30px rgba(74,222,128,.6); }
+  #copyCard { width: 560px; padding: 20px 22px; border-radius: 18px; background: #f8fafc; color: #0f172a; display: flex; gap: 18px; align-items: center; box-shadow: 0 30px 80px rgba(0,0,0,.55); }
+  #copyCard img { width: 128px; height: 72px; border-radius: 8px; }
+  #copyCard .tt { font-size: 19px; font-weight: 700; line-height: 1.25; flex: 1; }
+  #copyCard .tt span { display: block; font-size: 15px; color: #64748b; font-weight: 600; margin-top: 4px; }
+  #copyBtn { padding: 12px 18px; border-radius: 10px; background: #e2e8f0; font-weight: 700; font-size: 17px; white-space: nowrap; }
+  #cursor { width: 40px; height: 40px; z-index: 50; display: none; filter: drop-shadow(0 4px 8px rgba(0,0,0,.6)); }
+  #ripple { width: 70px; height: 70px; border-radius: 50%; border: 4px solid #a5b4fc; z-index: 49; opacity: 0; }
+  #qRing { border: 4px solid #a5b4fc; border-radius: 14px; z-index: 48; opacity: 0; box-shadow: 0 0 30px rgba(165,180,252,.8); }
+  #savedBadge { padding: 14px 26px; border-radius: 40px; background: #16a34a; color: #fff; font-size: 30px; font-weight: 800; z-index: 51; box-shadow: 0 20px 50px rgba(22,163,74,.5); opacity: 0; }
+  .callout { padding: 10px 20px; border-radius: 30px; background: #4f46e5; color: #fff; font-size: 24px; font-weight: 700; z-index: 51; opacity: 0; box-shadow: 0 14px 40px rgba(79,70,229,.6); }
+
+  /* S5 features */
+  .feat { width: 500px; height: 280px; padding: 34px 36px; border-radius: 28px; background: linear-gradient(180deg, rgba(31,35,52,.92), rgba(18,20,30,.92)); border: 1px solid rgba(255,255,255,.09); }
+  .feat .icn { width: 72px; height: 72px; padding: 15px; border-radius: 20px; color: #fff; background: linear-gradient(135deg, #6366f1, #8b5cf6); box-shadow: 0 10px 30px rgba(99,102,241,.45); }
+  .feat h3 { font-size: 34px; white-space: nowrap; font-weight: 800; margin-top: 22px; letter-spacing: -.5px; }
+  .feat p { font-size: 22px; color: #aeb4c4; margin-top: 8px; line-height: 1.35; }
+
+  /* S6 personas */
+  .per { width: 390px; height: 470px; top: 360px; padding: 40px 34px; border-radius: 30px; background: linear-gradient(180deg, rgba(30,33,50,.95), rgba(16,18,28,.95)); border: 1px solid rgba(255,255,255,.08); }
+  .per .icn { width: 96px; height: 96px; padding: 22px; border-radius: 28px; color: #67e8f9; background: rgba(103,232,249,.1); border: 1px solid rgba(103,232,249,.25); }
+  .per h3 { font-size: 36px; font-weight: 800; margin-top: 34px; line-height: 1.15; }
+  .per p { font-size: 25px; color: #aeb4c4; margin-top: 16px; line-height: 1.4; }
+
+  /* S7 phone */
+  #phone { left: 1270px; top: 150px; width: 400px; height: 820px; border-radius: 58px; background: #0a0a0d; border: 3px solid #3a3e4e; padding: 16px; box-shadow: 0 50px 140px rgba(0,0,0,.65); }
+  #phone .ps { position: relative; width: 100%; height: 100%; border-radius: 44px; overflow: hidden; background: #131316; font-family: Roboto, "Segoe UI", sans-serif; }
+  #phone .sb { height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 0 26px; font-size: 15px; color: #e6e1e5; font-weight: 600; }
+  #phone .cam { position: absolute; left: 50%; top: 12px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #000; }
+  #phone .ab { display: flex; align-items: center; gap: 10px; padding: 8px 20px; font-size: 22px; font-weight: 700; }
+  #phone .ab img { width: 30px; height: 30px; }
+  #phone .card { margin: 10px 16px; padding: 14px 16px; border-radius: 18px; background: #1f1f25; display: flex; align-items: center; justify-content: space-between; }
+  #phone .card .a { font-size: 14px; font-weight: 700; } #phone .card .b { font-size: 12px; color: #a6a3ad; margin-top: 3px; }
+  #phone .tonal { padding: 8px 14px; border-radius: 20px; background: #312e81; color: #e0e7ff; font-size: 13px; font-weight: 700; }
+  #phone h4 { font-size: 21px; padding: 10px 20px 4px; } #phone .sub { font-size: 12px; color: #a6a3ad; padding: 0 20px; line-height: 1.4; }
+  #phone .inp { margin: 14px 16px 0; height: 52px; border-radius: 10px; border: 1.5px solid #77757f; display: flex; align-items: center; padding: 0 14px; font-size: 14px; color: #c9c5d0; }
+  #phone .btns { display: flex; gap: 10px; margin: 12px 16px; } #phone .btns div { flex: 1; height: 42px; border-radius: 21px; display: grid; place-items: center; font-size: 14px; font-weight: 700; }
+  #phone .b1 { border: 1.5px solid #77757f; color: #a5a1ff; } #phone .b2 { background: #a5a1ff; color: #1e1b4b; }
+  #phone .lh { display: flex; justify-content: space-between; padding: 8px 20px; font-size: 17px; font-weight: 700; }
+  #phone .it { display: flex; gap: 12px; padding: 10px 16px; align-items: center; } #phone .it img { width: 96px; height: 54px; border-radius: 8px; flex: none; }
+  #phone .it .t { font-size: 13px; font-weight: 600; line-height: 1.3; } #phone .it .s { font-size: 11px; color: #a6a3ad; margin-top: 4px; }
+  #phone .lp { height: 4px; border-radius: 2px; background: #312e81; margin-top: 6px; overflow: hidden; } #phone .lp i { display: block; height: 100%; background: #a5a1ff; }
+  #notif { position: absolute; left: 12px; right: 12px; top: 46px; padding: 12px 14px; border-radius: 18px; background: #2b2930; display: flex; gap: 10px; align-items: center; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  #notif img { width: 26px; height: 26px; } #notif .t { font-size: 13px; font-weight: 700; } #notif .s { font-size: 12px; color: #cac4d0; }
+
+  /* S8 price */
+  .dot7 { width: 96px; height: 96px; border-radius: 26px; display: grid; place-items: center; background: rgba(255,255,255,.05); border: 2px solid rgba(255,255,255,.12); color: #5b6275; }
+  .dot7 svg { width: 46px; height: 46px; }
+  .dot7.lit { background: linear-gradient(135deg, #22c55e, #16a34a); border-color: #86efac; color: #fff; box-shadow: 0 10px 30px rgba(34,197,94,.45); }
+  #priceCard { left: 560px; top: 200px; width: 800px; height: 640px; border-radius: 40px; padding: 54px 60px; text-align: center;
+    background: linear-gradient(180deg, rgba(40,38,90,.96), rgba(18,18,40,.96)); border: 1px solid rgba(165,180,252,.35); box-shadow: 0 50px 140px rgba(49,46,129,.55); }
+  #priceCard .tag { display: inline-block; padding: 8px 22px; border-radius: 30px; background: rgba(165,180,252,.15); color: #c7d2fe; font-size: 24px; font-weight: 700; letter-spacing: 3px; }
+  #priceCard .amt { font-size: 170px; font-weight: 800; letter-spacing: -5px; margin-top: 18px; line-height: 1; }
+  #priceCard .amt small { font-size: 46px; font-weight: 600; color: #a5b4fc; letter-spacing: 0; }
+  #priceCard .usd { font-size: 30px; color: #aeb4c4; margin-top: 14px; }
+  #priceCard ul { list-style: none; margin-top: 40px; text-align: left; display: grid; gap: 18px; padding-left: 70px; }
+  #priceCard li { font-size: 30px; font-weight: 600; display: flex; gap: 16px; align-items: center; }
+  #priceCard li i { width: 34px; height: 34px; border-radius: 50%; background: #16a34a; display: grid; place-items: center; font-style: normal; font-size: 20px; flex: none; }
+
+  /* S9 trust / S10 cta */
+  .pill { padding: 16px 30px; border-radius: 40px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); font-size: 28px; font-weight: 600; display: flex; gap: 14px; align-items: center; }
+  .pill svg { width: 32px; height: 32px; color: #67e8f9; }
+  .store { padding: 22px 40px; border-radius: 22px; background: #4f46e5; font-size: 34px; font-weight: 800; display: flex; gap: 16px; align-items: center; box-shadow: 0 20px 60px rgba(79,70,229,.55); }
+  .store.alt { background: rgba(255,255,255,.08); border: 2px solid rgba(255,255,255,.2); box-shadow: none; }
+  .store svg { width: 40px; height: 40px; }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; z-index: 90; pointer-events: none; }
+  #fade { position: absolute; inset: 0; background: #000; opacity: 0; z-index: 91; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="bg" width="1920" height="1080"></canvas>
+
+  <!-- S1: hook -->
+  <div class="scene" id="s1">
+    <div id="player" class="abs">
+      <div class="blur"></div>
+      <svg id="spinner" class="abs" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" stroke="rgba(255,255,255,.15)" stroke-width="9" fill="none"/>
+        <circle cx="50" cy="50" r="40" stroke="#fff" stroke-width="9" fill="none" stroke-linecap="round" stroke-dasharray="70 182"/></svg>
+      <div id="bufText" class="abs">Buffering…</div>
+      <div id="pbar" class="abs"><i id="pbuf" style="background:rgba(255,255,255,.35);width:31%"></i><i id="pplay" style="background:#fb7185;width:30%"></i></div>
+    </div>
+    <div id="data" class="abs"><div class="t">DATA BALANCE</div><div class="v" id="dataV">1.50 GB</div><div class="m"><i id="dataM"></i></div></div>
+    <div id="hookText" class="abs">
+      <div class="h2" id="hook1">You paid for the data.</div>
+      <div class="h2" id="hook2" style="margin-top:10px">The video <span class="red">still won't play.</span></div>
+    </div>
+  </div>
+
+  <!-- S2: pain -->
+  <div class="scene" id="s2">
+    <div class="center label" style="top:190px" id="painLabel">Sound familiar?</div>
+    <div class="pain abs" id="pain1" style="left:120px">
+      <div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M4 20v-3M9 20v-7M14 20v-11M19 20V4"/><path d="M3 3l18 18"/></svg></div>
+      <h3>Your data runs out</h3><p>Watching it again means paying for the same video again.</p></div>
+    <div class="pain abs" id="pain2" style="left:700px">
+      <div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M2 2l20 20M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.8M19 13a10 10 0 0 0-2-1.5M2 8.8a15 15 0 0 1 4.2-2.6M22 8.8A15 15 0 0 0 10.7 5"/><path d="M12 20h.01"/></svg></div>
+      <h3>The network drops</h3><p>Right at the best part. Every single time.</p></div>
+    <div class="pain abs" id="pain3" style="left:1280px">
+      <div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></svg></div>
+      <h3>Downloader sites are a trap</h3><p>Pop-ups, fake buttons and risky files.</p></div>
+    <div class="popup abs" id="pop1" style="left:1180px;top:170px"><span class="x">✕</span>YOU HAVE WON! 🎉<small>Click to claim your prize</small><b>CLAIM NOW</b></div>
+    <div class="popup abs" id="pop2" style="left:1460px;top:640px"><span class="x">✕</span>⚠ Your phone is slow<small>Install cleaner to continue</small><b>INSTALL</b></div>
+    <div class="popup abs" id="pop3" style="left:1050px;top:700px"><span class="x">✕</span>▶ DOWNLOAD ▶<small>(this is not the real button)</small><b>DOWNLOAD</b></div>
+    <div class="center h1" style="top:440px" id="better">There's a <span class="grad">better way.</span></div>
+  </div>
+
+  <!-- S3: logo -->
+  <div class="scene" id="s3">
+    <div id="ring" class="abs"></div>
+    <div id="logoWrap" class="abs">
+      <svg id="bigLogo" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#4F46E5"/>
+        <path id="logoArrow" d="M16 8v11m0 0-4.5-4.5M16 19l4.5-4.5M9.5 23.5h13" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round" pathLength="100" stroke-dasharray="100"/></svg>
+      <div id="wordmark">Swift Cipher</div>
+    </div>
+    <div class="center" id="tagline">Download once. <span class="grad">Watch anytime.</span></div>
+    <div class="center" id="tagline2">Videos from 1,000+ sites, saved on your device. Offline. No buffering.</div>
+  </div>
+
+  <!-- S4: how it works (the laptop is shared with S7) -->
+  <div class="scene" id="s4">
+    <div id="howHead" class="abs"><div class="label" style="letter-spacing:6px">How it works</div><div class="h2" style="margin-top:14px">Copy. Paste. <span class="grad">Done.</span></div></div>
+    <div class="step abs" id="st1" style="top:420px"><div class="n">1</div>Copy the video link</div>
+    <div class="step abs" id="st2" style="top:530px"><div class="n">2</div>Paste it into Swift Cipher</div>
+    <div class="step abs" id="st3" style="top:640px"><div class="n">3</div>Choose quality, tap Download</div>
+    <div class="step abs" id="st4" style="top:750px"><div class="n">✓</div>Saved. Watch it offline</div>
+    <div id="copyCard" class="abs"><img src="thumbs/physics.svg" alt=""><div class="tt">Newton's Laws of Motion (Full Class)<span>youtu.be/xN3wtLaws01</span></div><div id="copyBtn">🔗 Copy link</div></div>
+  </div>
+
+  <!-- S5: features -->
+  <div class="scene" id="s5">
+    <div class="center h2" style="top:110px" id="featHead">Everything you need. <span class="grad">Nothing you don't.</span></div>
+    <div class="feat abs" id="f1"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div><h3>1,000+ sites</h3><p>YouTube, TikTok, Instagram, Facebook, X and many more.</p></div>
+    <div class="feat abs" id="f2"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><text x="12" y="15.2" text-anchor="middle" font-size="7.5" font-weight="800" fill="currentColor" stroke="none" font-family="Segoe UI">4K</text></svg></div><h3>Up to 4K quality</h3><p>From data-saving 360p to crystal-clear 4K.</p></div>
+    <div class="feat abs" id="f3"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div><h3>MP3 in one tap</h3><p>Turn lectures, talks and podcasts into audio.</p></div>
+    <div class="feat abs" id="f4"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M3 6h13M3 12h13M3 18h8"/><path d="M16 15l5 3-5 3z"/></svg></div><h3>Whole playlists</h3><p>A full course or series in one go.</p></div>
+    <div class="feat abs" id="f5"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Zero ads</h3><p>No pop-ups. No fake buttons. Ever.</p></div>
+    <div class="feat abs" id="f6"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 7v7m0 0-2.5-2.5M12 14l2.5-2.5"/></svg></div><h3>Works in the background</h3><p>Keep using your phone while it downloads.</p></div>
+  </div>
+
+  <!-- S6: personas -->
+  <div class="scene" id="s6">
+    <div class="center label" style="top:150px">Who it's for</div>
+    <div class="center h2" style="top:200px" id="perHead">Made for <span class="grad">real life.</span></div>
+    <div class="per abs" id="p1" style="left:110px"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/></svg></div><h3>Students &amp; teachers</h3><p>Lessons that play even when the network doesn't.</p></div>
+    <div class="per abs" id="p2" style="left:540px"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg></div><h3>Creators</h3><p>Back up your own videos in full quality.</p></div>
+    <div class="per abs" id="p3" style="left:970px"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 21v-3M16 21v-3"/></svg></div><h3>On the move</h3><p>Watch in traffic or on the bus without burning data.</p></div>
+    <div class="per abs" id="p4" style="left:1400px"><div class="icn"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5h6v2M3 13h18"/></svg></div><h3>Businesses &amp; churches</h3><p>Keep your own trainings and live streams offline.</p></div>
+  </div>
+
+  <!-- S7: devices -->
+  <div class="scene" id="s7">
+    <div class="abs" style="left:110px;top:110px;width:1750px" id="devHead"><div class="h2" style="white-space:nowrap;font-size:66px">On your computer <span class="grad">and your phone.</span></div>
+      <div class="h3" style="margin-top:14px">Windows &nbsp;·&nbsp; Android</div></div>
+    <div id="phone" class="abs"><div class="ps">
+      <div class="cam"></div>
+      <div class="sb"><span>9:41</span><span>▲ ◆ ▮</span></div>
+      <div class="ab"><img src="thumbs/../logo.svg" alt="">Swift Cipher</div>
+      <div class="card"><div><div class="a">4 of 7 free downloads left</div><div class="b">ada.okafor@example.com</div></div><div class="tonal">Go Premium</div></div>
+      <h4>Download videos &amp; audio</h4>
+      <div class="sub">YouTube, TikTok, Instagram, Facebook, X and 1,000+ more sites. Tip: tap Share → Swift Cipher inside any app.</div>
+      <div class="inp">Paste a video link</div>
+      <div class="btns"><div class="b1">Paste</div><div class="b2">Get video</div></div>
+      <div class="lh"><span>Downloads</span><span style="color:#a5a1ff;font-size:14px">Clear</span></div>
+      <div class="it"><img src="thumbs/city.svg" alt=""><div style="flex:1"><div class="t">City Nights: Night Drive in 4K</div><div class="s" id="phS">64.0% · 5.2 MiB/s · 00:12 left</div><div class="lp"><i id="phP" style="width:64%"></i></div></div></div>
+      <div class="it"><img src="thumbs/physics.svg" alt=""><div style="flex:1"><div class="t">Physics Made Easy: Newton's Laws of Motion</div><div class="s">✓ Saved · 1080p MP4</div></div></div>
+      <div class="it"><img src="thumbs/jollof.svg" alt=""><div style="flex:1"><div class="t">Party Jollof in 20 Minutes</div><div class="s">✓ Saved · 720p MP4</div></div></div>
+      <div id="notif"><img src="logo.svg" alt=""><div><div class="t">Downloading City Nights…</div><div class="s" id="notifS">64% · keeps going in the background</div></div></div>
+    </div></div>
+  </div>
+
+  <!-- S8: price -->
+  <div class="scene" id="s8">
+    <div id="freeBlock" class="abs" style="left:0;right:0;top:0;bottom:0">
+      <div class="center h1" style="top:230px" id="tryFree">Try it <span class="grad">free.</span></div>
+      <div class="center h3" style="top:380px" id="freeSub">Your first 7 downloads cost nothing. No card needed.</div>
+      <div class="abs" style="left:0;right:0;top:530px;display:flex;justify-content:center;gap:28px" id="dots"></div>
+    </div>
+    <div id="priceCard" class="abs">
+      <div class="tag">PREMIUM</div>
+      <div class="amt"><span id="amtV">₦1,499</span><small> / month</small></div>
+      <div class="usd">US$1.07 outside Nigeria</div>
+      <ul>
+        <li><i>✓</i>Unlimited downloads for 30 days</li>
+        <li><i>✓</i>No auto-renew. Pay only when you want</li>
+        <li><i>✓</i>Card, bank transfer or USSD</li>
+      </ul>
+    </div>
+    <div class="center" style="top:880px;font-size:26px;color:#8b93a7" id="flw">Payments secured by Flutterwave</div>
+  </div>
+
+  <!-- S9: trust -->
+  <div class="scene" id="s9">
+    <div class="center label" style="top:260px">Built by</div>
+    <div class="center h2" style="top:320px" id="coName">Synergy Swift Technology Limited</div>
+    <div class="center h3" style="top:420px" id="coRc">A registered company · RC 9979873</div>
+    <div class="abs" style="left:0;right:0;top:560px;display:flex;justify-content:center;gap:24px" id="trustPills">
+      <div class="pill"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Secure payments</div>
+      <div class="pill"><svg class="ic" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>Your files stay on your device</div>
+      <div class="pill"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>No ads, ever</div>
+    </div>
+  </div>
+
+  <!-- S10: call to action -->
+  <div class="scene" id="s10">
+    <div class="abs" style="left:0;right:0;top:170px;display:flex;justify-content:center" id="ctaLogo"><svg viewBox="0 0 32 32" width="150" height="150" style="filter:drop-shadow(0 20px 50px rgba(79,70,229,.6))"><rect width="32" height="32" rx="8" fill="#4F46E5"/><path d="M16 8v11m0 0-4.5-4.5M16 19l4.5-4.5M9.5 23.5h13" stroke="#fff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <div class="center h1" style="top:360px" id="ctaHead">Get <span class="grad">Swift Cipher</span> today.</div>
+    <div class="center h3" style="top:500px" id="ctaSub">Your first 7 downloads are free.</div>
+    <div class="abs" style="left:0;right:0;top:610px;display:flex;justify-content:center;gap:30px" id="stores">
+      <div class="store"><svg viewBox="0 0 24 24" fill="#fff"><path d="M3 5.5l7.5-1v7H3zM11.5 4.3L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.3z"/></svg>Windows</div>
+      <div class="store alt"><svg viewBox="0 0 24 24" fill="#86efac"><path d="M6 9h12v8a1.5 1.5 0 0 1-1.5 1.5H15V21a1.2 1.2 0 0 1-2.4 0v-2.5h-1.2V21A1.2 1.2 0 0 1 9 21v-2.5H7.5A1.5 1.5 0 0 1 6 17zM4 9.5a1.2 1.2 0 0 1 2.4 0v5a1.2 1.2 0 0 1-2.4 0zM17.6 9.5a1.2 1.2 0 0 1 2.4 0v5a1.2 1.2 0 0 1-2.4 0zM7.2 4.3l-1-1.6M16.8 4.3l1-1.6M6 8a6 6 0 0 1 12 0z"/></svg>Android</div>
+    </div>
+    <div class="center" style="top:780px;font-size:36px;font-weight:700;color:#c7d2fe" id="ctaUrl"></div>
+    <div class="center" style="top:1000px;font-size:20px;color:#6b7285" id="fine">Download only content you own or have permission to use. · Swift Cipher is a product of Synergy Swift Technology Limited (RC 9979873).</div>
+  </div>
+
+  <!-- persistent pieces -->
+  <div id="laptop" class="abs">
+    <div class="lid"><div class="scr"><div class="bar"><img src="logo.svg" alt="">Swift Cipher<div class="dots"><span>—</span><span>☐</span><span>✕</span></div></div>
+      <iframe id="app" src="/stage/app.html"></iframe></div></div>
+    <div class="base"></div><div class="notch"></div>
+  </div>
+  <div id="qRing" class="abs"></div>
+  <div id="callout4k" class="callout abs">Up to 4K</div>
+  <div id="savedBadge" class="abs">✓ Saved to your device</div>
+  <div id="ripple" class="abs"></div>
+  <svg id="cursor" class="abs" viewBox="0 0 24 24"><path d="M5 2.5l13.5 12.2-6.1.4 3.6 7.1-2.8 1.3-3.5-7.2L5 20.5z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/></svg>
+  <div id="flash"></div><div id="fade"></div>
+</div>
+
+<script>
+// ------------------------------------------------------------ config (can be changed per render)
+const CTA_URL = new URLSearchParams(location.search).get('url') || 'Download link in the description';
+document.getElementById('ctaUrl').textContent = CTA_URL;
+
+// ------------------------------------------------------------ helpers
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const p = (t, a, b) => clamp((t - a) / (b - a));
+const lerp = (a, b, k) => a + (b - a) * k;
+const eOut = (k) => 1 - Math.pow(1 - k, 3);
+const eIO = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const eBack = (k) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2); };
+const eExpo = (k) => (k >= 1 ? 1 : 1 - Math.pow(2, -10 * k));
+function set(el, { o, x = 0, y = 0, s = 1, r = 0, blur = 0 } = {}) {
+  if (typeof el === 'string') el = $(el);
+  if (o !== undefined) el.style.opacity = o;
+  el.style.transform = `translate(${x}px, ${y}px) scale(${s}) rotate(${r}deg)`;
+  el.style.filter = blur ? `blur(${blur}px)` : '';
+}
+// Fade/slide in at t0 over d seconds; optional fade out from t1.
+function inOut(el, t, t0, d = 0.6, { dy = 40, dx = 0, s0 = 1, t1 = 1e9, d1 = 0.4, ease = eOut } = {}) {
+  const k = ease(p(t, t0, t0 + d)), q = p(t, t1, t1 + d1);
+  set(el, { o: k * (1 - q), x: dx * (1 - k), y: dy * (1 - k) - 20 * q, s: lerp(s0, 1, k) });
+}
+// Split an element's text into word spans (keeps child elements such as gradient spans as single words).
+function words(el) {
+  if (typeof el === 'string') el = $(el);
+  const out = [];
+  [...el.childNodes].forEach((n) => {
+    if (n.nodeType === 3) {
+      const frag = document.createDocumentFragment();
+      n.textContent.split(/(\s+)/).forEach((w) => { if (!w) return; if (/^\s+$/.test(w)) { frag.append(w); return; } const s = document.createElement('span'); s.className = 'w'; s.textContent = w; frag.append(s); out.push(s); });
+      n.replaceWith(frag);
+    } else { n.classList.add('w'); out.push(n); }
+  });
+  return out;
+}
+function wordsIn(list, t, t0, stagger = 0.08, d = 0.5, t1 = 1e9) {
+  list.forEach((w, i) => { const k = eBack(p(t, t0 + i * stagger, t0 + i * stagger + d)); const q = p(t, t1, t1 + 0.35);
+    set(w, { o: clamp(k * 1.4) * (1 - q), y: 50 * (1 - k) - 30 * q }); });
+}
+const scene = (id, t, a, b) => { $(id).style.display = t >= a && t < b ? 'block' : 'none'; return t >= a && t < b; };
+
+// ------------------------------------------------------------ background
+const bg = $('bg'), g = bg.getContext('2d');
+function drawBg(t) {
+  const warm = 1 - p(t, 11.6, 12.4);           // red-tinted before the reveal, brand colours after
+  g.fillStyle = '#05060a'; g.fillRect(0, 0, 1920, 1080);
+  const orbs = [
+    [960 + 520 * Math.sin(t * 0.21), 420 + 160 * Math.cos(t * 0.17), 900, warm ? `rgba(190,40,70,${0.22 * warm})` : null, 'rgba(79,70,229,0.34)'],
+    [400 + 260 * Math.cos(t * 0.13), 820 + 120 * Math.sin(t * 0.19), 760, `rgba(120,20,40,${0.18 * warm})`, 'rgba(124,58,237,0.26)'],
+    [1550 + 220 * Math.sin(t * 0.16 + 1), 260 + 140 * Math.cos(t * 0.23), 700, `rgba(90,30,60,${0.16 * warm})`, 'rgba(34,211,238,0.16)'],
+  ];
+  for (const [x, y, r, cw, cc] of orbs) {
+    for (const [c, a] of [[cw, warm], [cc, 1 - warm]]) {
+      if (!c || a <= 0) continue;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, c); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.globalAlpha = a; g.fillStyle = gr; g.fillRect(0, 0, 1920, 1080); g.globalAlpha = 1;
+    }
+  }
+  g.fillStyle = 'rgba(255,255,255,0.035)';                // faint dot grid drifting up
+  const off = (t * 12) % 48;
+  for (let y = -48; y < 1128; y += 48) for (let x = 0; x < 1920; x += 48) g.fillRect(x, y - off, 2, 2);
+  const v = g.createRadialGradient(960, 540, 300, 960, 540, 1150); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.65)');
+  g.fillStyle = v; g.fillRect(0, 0, 1920, 1080);
+}
+
+// ------------------------------------------------------------ the real app inside the laptop
+const frame = $('app');
+let A = null;                            // the app page's window
+const ev = (code) => A.eval(code);
+function appPt(sel, fx = 0.5, fy = 0.5) {   // a point on an element inside the app, in stage pixels
+  const f = frame.getBoundingClientRect(), s = f.width / frame.offsetWidth;
+  const r = A.document.querySelector(sel).getBoundingClientRect();
+  return { x: f.left + (r.left + r.width * fx) * s, y: f.top + (r.top + r.height * fy) * s, w: r.width * s, h: r.height * s, l: f.left + r.left * s, t: f.top + r.top * s };
+}
+const actions = [];                      // [time, fn] run once, in order, as time passes
+const act = (time, fn) => actions.push({ time, fn, done: false });
+const DEMO_URL = 'https://youtu.be/xN3wtLaws01';
+
+act(19.6, () => ev(`els.input.focus()`));
+act(21.5, () => ev(`fetchInfo()`));
+act(22.25, () => ev(`CF.resolveInfo()`));
+act(24.6, () => ev(`startDownload()`));
+for (let i = 0; i <= 46; i++) {
+  const tt = 25.0 + i * 0.05, pct = Math.min(100, Math.pow(i / 46, 0.9) * 100);
+  const eta = Math.max(0, Math.round((100 - pct) / 100 * 9));
+  act(tt, () => ev(`CF.emit('progress', { id: 'demo-1', status: 'downloading', percent: ${pct.toFixed(1)}, speed: '9.8 MiB/s', eta: '00:0${eta}' })`));
+}
+act(27.45, () => ev(`CF.emit('progress', { id: 'demo-1', status: 'processing' })`));
+act(27.9, () => ev(`CF.emit('finished', { id: 'demo-1', status: 'done', entry: { id: 'demo-1', title: CF.info.title, kind: 'video', quality: 1080, files: ['C:\\\\x\\\\c.mp4'], thumbnail: CF.info.thumbnail, site: 'YouTube', url: CF.info.url, date: '2026-12-24T10:24:00' } }); renderAccount(CF.account(4))`));
+act(29.4, () => ev(`els.toast.classList.remove('show')`));
+
+// cursor path: [time, target] where target is a function returning stage coords
+let cursorPath = [], lastDl = null, frozenPt = null;
+function cursorAt(t) {
+  const c = $('cursor');
+  const vis = (t >= 16.7 && t < 25.3);
+  c.style.display = vis ? 'block' : 'none';
+  if (!vis) return;
+  let pt = cursorPath[0].p();
+  for (let i = 0; i < cursorPath.length - 1; i++) {
+    const [a, b] = [cursorPath[i], cursorPath[i + 1]];
+    if (t >= a.t && t <= b.t) { const k = eIO(p(t, a.t + a.hold, b.t)); const pa = a.p(), pb = b.p(); pt = { x: lerp(pa.x, pb.x, k), y: lerp(pa.y, pb.y, k) }; break; }
+    if (t > b.t) pt = b.p();
+  }
+  if (t < 24.6 || !frozenPt) frozenPt = pt; else pt = frozenPt; // the Download button vanishes after the click
+  const press = [17.7, 19.6, 21.5, 24.6].some((ct) => t >= ct && t < ct + 0.12);
+  set(c, { o: Math.min(p(t, 16.7, 16.9), 1 - p(t, 24.95, 25.3)), x: pt.x - 6, y: pt.y - 4, s: press ? 0.82 : 1 });
+  // click ripple
+  const rp = $('ripple'); let shown = false;
+  for (const ct of [17.7, 19.6, 21.5, 24.6]) if (t >= ct && t < ct + 0.45) {
+    const k = p(t, ct, ct + 0.45); set(rp, { o: 1 - k, x: pt.x - 35, y: pt.y - 35, s: 0.3 + k * 0.9 }); shown = true;
+  }
+  if (!shown) rp.style.opacity = 0;
+}
+
+// laptop placement for S4 and S7
+function laptopAt(t) {
+  const L = $('laptop');
+  const inS4 = t >= 16 && t < 30, inS7 = t >= 48 && t < 54;
+  L.style.display = inS4 || inS7 ? 'block' : 'none';
+  if (inS4) {
+    const k = eOut(p(t, 16.0, 16.9)), q = eIO(p(t, 29.6, 30));
+    const push = eIO(p(t, 28.0, 29.2)) * (1 - q);
+    set(L, { o: k * (1 - q), x: lerp(1950, 740, k) + push * 10, y: 170 - push * 30, s: (0.98 + push * 0.05) });
+  } else if (inS7) {
+    const k = eOut(p(t, 48.2, 49.1)), q = p(t, 53.6, 54);
+    set(L, { o: k * (1 - q), x: lerp(-1200, 100, k), y: 340, s: 0.98 });
+  }
+}
+
+// ------------------------------------------------------------ scenes
+const W = {};
+function prep() {
+  W.hook1 = words('hook1'); W.hook2 = words('hook2'); W.better = words('better'); W.tag = words('tagline');
+  W.feat = words('featHead'); W.per = words('perHead'); W.try = words('tryFree'); W.cta = words('ctaHead');
+  W.word = [...'Swift Cipher'].map((ch) => { const s = document.createElement('span'); s.className = 'w'; s.textContent = ch === ' ' ? '\u00A0' : ch; return s; });
+  $('wordmark').textContent = ''; W.word.forEach((s) => $('wordmark').append(s));
+  const dl = '<svg class="ic" viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>';
+  for (let i = 0; i < 7; i++) { const d = document.createElement('div'); d.className = 'dot7'; d.innerHTML = dl; $('dots').append(d); }
+  const featPos = [[140, 300], [710, 300], [1280, 300], [140, 620], [710, 620], [1280, 620]];
+  featPos.forEach(([x, y], i) => { const f = $('f' + (i + 1)); f.style.left = x + 'px'; f.style.top = y + 'px'; });
+  cursorPath = [
+    { t: 16.7, hold: 0, p: () => ({ x: 380, y: 1000 }) },
+    { t: 17.55, hold: 0, p: () => { const r = $('copyBtn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; } },
+    { t: 18.9, hold: 0.6, p: () => appPt('#urlInput', 0.3) },
+    { t: 21.35, hold: 0.9, p: () => appPt('#fetchBtn') },
+    { t: 23.4, hold: 0.6, p: () => appPt('#quality', 0.6) },
+    { t: 24.45, hold: 0.2, p: () => { const q = appPt('#downloadBtn'); if (q.x > 100 && q.y > 100) lastDl = q; return lastDl || q; } },
+  ];
+}
+
+function s1(t) {
+  if (!scene('s1', t, 0, 6.2)) return;
+  const out = eIO(p(t, 5.6, 6.1));
+  set('player', { o: eOut(p(t, 0, 0.6)) * (1 - out), s: 1 + t * 0.012 + out * 0.15, y: -40 * out });
+  $('spinner').style.transform = `rotate(${t * 330}deg)`;
+  $('bufText').textContent = t < 1.2 ? 'Buffering…' : `Buffering… ${Math.min(31, 12 + Math.floor((t - 1.2) * 2))}%`;
+  const d = Math.max(0, 1.5 - 1.5 * eIO(p(t, 0.8, 3.6)));
+  $('dataV').textContent = `${d.toFixed(2)} GB`; $('dataV').style.color = d < 0.2 ? '#fb7185' : '#fff';
+  $('dataM').style.width = `${(d / 1.5) * 100}%`;
+  inOut('data', t, 0.4, 0.6, { dx: 80, dy: 0, t1: 5.5 });
+  wordsIn(W.hook1, t, 0.7, 0.09, 0.5, 5.5);
+  wordsIn(W.hook2, t, 2.4, 0.11, 0.5, 5.5);
+  const shake = t > 5.3 && t < 5.7 ? Math.sin(t * 90) * 10 : 0;
+  $('hookText').style.marginLeft = shake + 'px';
+}
+
+function s2(t) {
+  if (!scene('s2', t, 5.9, 12.2)) return;
+  inOut('painLabel', t, 6.1, 0.5, { t1: 10.1 });
+  [6.35, 7.45, 8.55].forEach((t0, i) => {
+    const el = $('pain' + (i + 1)); const k = eBack(p(t, t0, t0 + 0.55)); const q = eIO(p(t, 10.0 + i * 0.06, 10.5 + i * 0.06));
+    set(el, { o: clamp(k * 1.5) * (1 - q), y: 160 * (1 - k) + q * 300, s: 0.9 + 0.1 * k, r: q * (i - 1) * 8, blur: q * 12 });
+  });
+  [[8.7, 1], [9.0, 2], [9.25, 3]].forEach(([t0, i]) => {
+    const k = eBack(p(t, t0, t0 + 0.3)), q = p(t, 10.0, 10.3);
+    const j = t > t0 + 0.3 && t < 10 ? Math.sin(t * 60 + i) * 4 : 0;
+    set('pop' + i, { o: k * (1 - q), s: 0.4 + 0.6 * k - q * 0.4, x: j, r: (i - 2) * 4 + j * 0.3 });
+  });
+  wordsIn(W.better, t, 10.45, 0.12, 0.55, 11.75);
+}
+
+function s3(t) {
+  if (!scene('s3', t, 12, 16.1)) return;
+  const out = eIO(p(t, 15.55, 16.05));
+  const k = eBack(p(t, 12.05, 12.7));
+  set('bigLogo', { o: clamp(k * 2) * (1 - out), s: (0.3 + 0.7 * k) * (1 + out * 4), r: (1 - k) * -20 });
+  $('logoArrow').style.strokeDashoffset = 100 * (1 - eOut(p(t, 12.35, 12.95)));
+  W.word.forEach((s, i) => { const kk = eOut(p(t, 12.55 + i * 0.045, 12.95 + i * 0.045)); set(s, { o: kk * (1 - out), x: 60 * (1 - kk) }); });
+  set('logoWrap', { y: -40 * eIO(p(t, 13.4, 14.0)) });
+  wordsIn(W.tag, t, 13.7, 0.1, 0.5, 15.55);
+  inOut('tagline2', t, 14.4, 0.6, { t1: 15.5 });
+  const rk = p(t, 12.0, 13.2); set('ring', { o: (1 - rk) * 0.9, s: 1 + rk * 160 });
+}
+
+function s4(t) {
+  if (!scene('s4', t, 16, 30.1)) return;
+  const out = p(t, 29.6, 30);
+  inOut('howHead', t, 16.2, 0.6, { t1: 29.6 });
+  const steps = [[16.6, 19.4], [19.4, 22.6], [22.6, 26.4], [26.4, 31]];
+  steps.forEach(([a, b], i) => {
+    const el = $('st' + (i + 1)); inOut(el, t, 16.5 + i * 0.12, 0.5, { dx: -40, dy: 0, t1: 29.6 });
+    el.classList.toggle('on', t >= a && t < b); el.classList.toggle('ok', i === 3 && t >= a);
+  });
+  // "copy link" card
+  const ck = eBack(p(t, 16.6, 17.1)), cq = eIO(p(t, 18.5, 18.95));
+  $('copyCard').style.left = '760px'; $('copyCard').style.top = '780px';
+  set('copyCard', { o: clamp(ck * 1.5) * (1 - cq), y: 80 * (1 - ck) + 120 * cq, s: 0.9 + 0.1 * ck });
+  const copied = t >= 17.7; $('copyBtn').textContent = copied ? '✓ Link copied' : '🔗 Copy link';
+  $('copyBtn').style.background = copied ? '#16a34a' : '#e2e8f0'; $('copyBtn').style.color = copied ? '#fff' : '#0f172a';
+  // typing into the real app
+  if (A) {
+    const n = Math.round(DEMO_URL.length * p(t, 19.8, 20.8));
+    if (t >= 19.6 && t < 21.5) ev(`els.input.value = ${JSON.stringify(DEMO_URL)}.slice(0, ${n})`);
+    // quality ring + 4K callout
+    const rk = p(t, 23.0, 23.3) * (1 - p(t, 24.3, 24.6));
+    if (rk > 0) { const q = appPt('#quality'); const qr = $('qRing'); qr.style.left = q.l - 8 + 'px'; qr.style.top = q.t - 8 + 'px'; qr.style.width = q.w + 16 + 'px'; qr.style.height = q.h + 16 + 'px';
+      qr.style.opacity = rk; const c = $('callout4k'); c.style.left = q.l + 'px'; c.style.top = q.t - 70 + 'px'; set(c, { o: rk, y: 10 * (1 - rk) }); }
+    else { $('qRing').style.opacity = 0; $('callout4k').style.opacity = 0; }
+    // "Saved" badge next to the finished row
+    const sk = eBack(p(t, 28.1, 28.5)) * (1 - p(t, 29.5, 29.9));
+    if (sk > 0 && t > 28) { const r = appPt('#dlList li'); const b = $('savedBadge'); b.style.left = r.l + r.w - 420 + 'px'; b.style.top = r.t - 76 + 'px'; set(b, { o: clamp(sk * 1.5), s: 0.6 + 0.4 * sk }); }
+    else $('savedBadge').style.opacity = 0;
+  }
+}
+
+function s5(t) {
+  if (!scene('s5', t, 30, 40.1)) return;
+  wordsIn(W.feat, t, 30.2, 0.08, 0.5, 39.5);
+  for (let i = 0; i < 6; i++) {
+    const t0 = 30.9 + i * 0.32; const k = eBack(p(t, t0, t0 + 0.5)); const q = eIO(p(t, 39.4 + i * 0.03, 39.9));
+    const fl = Math.sin(t * 1.6 + i) * 5;
+    set('f' + (i + 1), { o: clamp(k * 1.6) * (1 - q), y: 90 * (1 - k) + fl - q * 60, s: 0.85 + 0.15 * k });
+  }
+}
+
+function s6(t) {
+  if (!scene('s6', t, 40, 48.1)) return;
+  wordsIn(W.per, t, 40.2, 0.1, 0.5, 47.5);
+  const focus = [[41.4, 43.0], [43.0, 44.6], [44.6, 46.2], [46.2, 48]];
+  for (let i = 0; i < 4; i++) {
+    const t0 = 40.6 + i * 0.18; const k = eBack(p(t, t0, t0 + 0.55)); const q = eIO(p(t, 47.5, 47.95));
+    const [a, b] = focus[i]; const f = eIO(p(t, a, a + 0.3)) * (1 - eIO(p(t, b - 0.1, b + 0.2)));
+    const anyFocus = t >= 41.4;
+    const el = $('p' + (i + 1));
+    set(el, { o: clamp(k * 1.5) * (1 - q) * (anyFocus ? 0.45 + 0.55 * f : 1), y: 120 * (1 - k) - 24 * f, s: 0.92 + 0.08 * k + 0.05 * f });
+    el.style.borderColor = `rgba(103,232,249,${0.08 + 0.5 * f})`;
+    el.style.boxShadow = f > 0 ? `0 30px 90px rgba(34,211,238,${0.25 * f})` : 'none';
+  }
+}
+
+function s7(t) {
+  if (!scene('s7', t, 48, 54.1)) return;
+  inOut('devHead', t, 48.3, 0.6, { t1: 53.5 });
+  const k = eOut(p(t, 48.5, 49.4)), q = p(t, 53.5, 54);
+  set('phone', { o: k * (1 - q), y: 300 * (1 - k), r: 4 * (1 - k) });
+  const pct = Math.min(100, 64 + (t - 48) * 7);
+  $('phP').style.width = pct + '%'; $('phS').textContent = `${pct.toFixed(1)}% · 5.2 MiB/s · 00:${String(Math.max(1, Math.round((100 - pct) / 3))).padStart(2, '0')} left`;
+  $('notifS').textContent = `${Math.floor(pct)}% · keeps going in the background`;
+  const nk = eBack(p(t, 50.0, 50.5)); set('notif', { o: clamp(nk * 1.5), y: -80 * (1 - nk) });
+}
+
+function s8(t) {
+  if (!scene('s8', t, 54, 62.1)) return;
+  const fo = eIO(p(t, 57.4, 57.9));
+  wordsIn(W.try, t, 54.1, 0.12, 0.55, 57.4);
+  inOut('freeSub', t, 54.6, 0.6, { t1: 57.4 });
+  [...$('dots').children].forEach((d, i) => { const t0 = 55.2 + i * 0.22; const k = eBack(p(t, t0, t0 + 0.4));
+    d.classList.toggle('lit', t >= t0 + 0.15); set(d, { o: clamp(k * 1.5) * (1 - fo), s: 0.5 + 0.5 * k, y: -30 * fo }); });
+  const k = eBack(p(t, 57.9, 58.5)), q = eIO(p(t, 61.6, 62));
+  set('priceCard', { o: clamp(k * 1.5) * (1 - q), s: 0.85 + 0.15 * k - q * 0.05, y: 60 * (1 - k) });
+  const n = Math.round(1499 * eOut(p(t, 58.1, 58.9)));
+  $('amtV').textContent = '₦' + n.toLocaleString('en-US');
+  [...$('priceCard').querySelectorAll('li')].forEach((li, i) => inOut(li, t, 58.9 + i * 0.25, 0.45, { dx: -30, dy: 0 }));
+  inOut('flw', t, 59.8, 0.6, { t1: 61.5 });
+}
+
+function s9(t) {
+  if (!scene('s9', t, 62, 66.1)) return;
+  inOut('coName', t, 62.3, 0.6, { t1: 65.5 });
+  inOut('coRc', t, 62.7, 0.6, { t1: 65.5 });
+  [...$('trustPills').children].forEach((el, i) => inOut(el, t, 63.2 + i * 0.25, 0.5, { t1: 65.5 }));
+  $('s9').querySelector('.label').style.opacity = p(t, 62.1, 62.5) * (1 - p(t, 65.5, 65.9));
+}
+
+function s10(t) {
+  if (!scene('s10', t, 66, 72.5)) return;
+  const k = eBack(p(t, 66.05, 66.6)); set('ctaLogo', { o: clamp(k * 1.5), s: 0.5 + 0.5 * k });
+  wordsIn(W.cta, t, 66.4, 0.12, 0.55);
+  inOut('ctaSub', t, 67.0, 0.6);
+  inOut('stores', t, 67.5, 0.6, { s0: 0.9 });
+  inOut('ctaUrl', t, 68.1, 0.6);
+  inOut('fine', t, 68.6, 0.8, { dy: 0 });
+  const pulse = 1 + 0.03 * Math.max(0, Math.sin((t - 68) * Math.PI * 2 / 1.0));
+  $('stores').firstElementChild.style.transform = t > 68 ? `scale(${pulse})` : '';
+}
+
+// beat-synced white flashes on the two "drops"
+function flash(t) {
+  let o = 0;
+  for (const [t0, a] of [[12.0, 0.85], [54.0, 0.5], [66.0, 0.35]]) if (t >= t0 && t < t0 + 0.35) o = Math.max(o, a * (1 - p(t, t0, t0 + 0.35)));
+  $('flash').style.opacity = o;
+  $('fade').style.opacity = p(t, 71.2, 72);
+}
+
+// ------------------------------------------------------------ main entry: draw the frame for time t (seconds)
+window.renderAt = function (t) {
+  drawBg(t);
+  for (const a of actions) if (!a.done && t >= a.time) { a.done = true; a.fn(); }
+  s1(t); s2(t); s3(t); laptopAt(t); s4(t); s5(t); s6(t); s7(t); s8(t); s9(t); s10(t); cursorAt(t); flash(t);
+};
+
+window.ready = new Promise((resolve) => {
+  const go = () => {
+    A = frame.contentWindow;
+    const wait = () => (A.CF && A.document.querySelector('#dlList li') ? resolve(true) : setTimeout(wait, 50));
+    wait();
+  };
+  if (frame.contentDocument && frame.contentDocument.readyState === 'complete' && frame.contentWindow.CF) go(); else frame.addEventListener('load', go);
+});
+prep();
+window.renderAt(0);
+</script>
+</body>
+</html>

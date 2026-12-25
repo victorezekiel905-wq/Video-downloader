@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; img-src 'self' https: data:; style-src 'self'; script-src 'self'">
-  <title>ClipFetch</title>
+  <title>Swift Cipher</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -15,9 +15,15 @@
         <path d="M16 8v11m0 0-4.5-4.5M16 19l4.5-4.5M9.5 23.5h13" stroke="#fff" stroke-width="2.6"
               fill="none" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
-      <span>ClipFetch</span>
+      <span>Swift Cipher</span>
     </div>
     <div class="top-actions">
+      <div id="acctBar" class="acct hidden">
+        <span id="planChip" class="chip"></span>
+        <button class="primary small" id="subscribeTopBtn">Go Premium</button>
+        <button class="ghost small hidden" id="adminBtn">Admin</button>
+        <button class="link" id="acctEmail" title="Sign out"></button>
+      </div>
       <button class="ghost" id="openFolderBtn" title="Open download folder">Open folder</button>
     </div>
   </header>
@@ -84,8 +90,76 @@
       <span id="engineVersion"></span>
       <button class="link" id="updateBtn">Check for updates</button>
     </div>
-    <p class="legal">Only download content you own or have permission to use. Respect creators and copyright.</p>
+    <p class="legal">Only download content you own or have permission to use. Respect creators and copyright.
+      Swift Cipher is a product of Synergy Swift Technology Limited (RC 9979873).</p>
   </footer>
+
+  <!-- Create account / sign in (email + password, no email code) -->
+  <div id="signInModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="siTitle">
+    <div class="modal-card">
+      <h2 id="siTitle">Create your Swift Cipher account</h2>
+      <p class="muted" id="siIntro">Sign up with your email and a password. Your first 7 downloads are free.</p>
+      <div class="tabs" id="siTabs" role="tablist">
+        <button type="button" class="tab active" id="siTabUp" role="tab" aria-selected="true">Create account</button>
+        <button type="button" class="tab" id="siTabIn" role="tab" aria-selected="false">Sign in</button>
+      </div>
+      <form id="siForm" class="stack">
+        <input id="siEmail" type="email" placeholder="Email address" autocomplete="email" required>
+        <input id="siPassword" type="password" placeholder="Password (at least 6 characters)" autocomplete="new-password" required>
+        <input id="siPassword2" type="password" placeholder="Type the password again" autocomplete="new-password">
+        <button type="submit" class="primary" id="siSubmitBtn">Create account</button>
+        <button type="button" class="link hidden" id="siForgotBtn">Forgot your password?</button>
+      </form>
+      <p id="siError" class="form-error" role="alert"></p>
+      <p class="fine">You get 7 free downloads. One account per computer.</p>
+    </div>
+  </div>
+
+  <!-- Subscribe -->
+  <div id="payModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="payTitle">
+    <div class="modal-card">
+      <button class="modal-close" id="payClose" aria-label="Close">×</button>
+      <h2 id="payTitle">Go Premium</h2>
+      <p class="muted" id="payIntro">You've used your 7 free downloads.</p>
+      <div class="price"><strong id="payPrice"></strong><span>/ month</span></div>
+      <ul class="perks">
+        <li>Unlimited downloads for 30 days</li>
+        <li>Up to 4K video, MP3 and whole playlists</li>
+        <li id="payMethods">Secure payment by Flutterwave</li>
+      </ul>
+      <button class="primary big wide" id="payBtn">Subscribe</button>
+      <div id="payWaiting" class="waiting hidden">
+        <span class="spinner"></span> Waiting for your payment… Complete it in the browser window that opened.
+        <button class="link" id="payCheckBtn">I have paid, check now</button>
+      </div>
+      <p id="payError" class="form-error" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- Admin (only shown to admins; the server checks too) -->
+  <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+    <div class="modal-card admin-card">
+      <button class="modal-close" id="adminClose" aria-label="Close">×</button>
+      <h2 id="adminTitle">Admin: accounts</h2>
+      <p class="muted" id="adminTotals"></p>
+      <div class="admin-tools">
+        <input id="adminSearch" type="search" placeholder="Search by email…" spellcheck="false">
+        <label class="admin-days">Days to give <input id="adminDays" type="number" min="1" max="3650" value="30"></label>
+        <label class="admin-days">New password <input id="adminPassword" type="text" placeholder="for Set password" autocomplete="off" spellcheck="false"></label>
+        <button class="ghost small" id="adminReload">Refresh</button>
+      </div>
+      <p id="adminError" class="form-error" role="alert"></p>
+      <div class="admin-list-wrap">
+        <table class="admin-table">
+          <thead><tr><th>Email</th><th>Status</th><th>Free used</th><th>Devices</th><th>Actions</th></tr></thead>
+          <tbody id="adminRows"></tbody>
+        </table>
+      </div>
+      <p class="fine">Give days: adds Premium time. Unlimited: free downloads with no end date. Stop: pauses Premium/Unlimited at once
+        (remaining days are kept). Continue: turns it back on. Free devices: lets a customer move to a new computer or phone (max 3 devices per account).
+        Set password: gives a customer who forgot their password the new password typed above; tell it to them.</p>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status"></div>
   <script src="app.js"></script>

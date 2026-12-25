@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <radialGradient id="bg" cx="0.65" cy="0.55" r="0.8"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#d9480f"/></radialGradient>
+    <radialGradient id="rice" cx="0.45" cy="0.4" r="0.7"><stop offset="0" stop-color="#ff8a3d"/><stop offset="1" stop-color="#c2410c"/></radialGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg)"/>
+  <ellipse cx="430" cy="215" rx="190" ry="120" fill="#000" opacity="0.18"/>
+  <ellipse cx="420" cy="200" rx="185" ry="118" fill="#f8fafc"/>
+  <ellipse cx="420" cy="196" rx="150" ry="92" fill="url(#rice)"/>
+  <g fill="#ffd8a8" opacity="0.75">
+    <ellipse cx="360" cy="170" rx="9" ry="4" transform="rotate(20 360 170)"/><ellipse cx="400" cy="150" rx="9" ry="4" transform="rotate(-15 400 150)"/>
+    <ellipse cx="455" cy="165" rx="9" ry="4" transform="rotate(35 455 165)"/><ellipse cx="490" cy="205" rx="9" ry="4"/>
+    <ellipse cx="380" cy="225" rx="9" ry="4" transform="rotate(-30 380 225)"/><ellipse cx="430" cy="240" rx="9" ry="4" transform="rotate(10 430 240)"/>
+    <ellipse cx="335" cy="205" rx="9" ry="4" transform="rotate(45 335 205)"/><ellipse cx="470" cy="245" rx="9" ry="4" transform="rotate(-20 470 245)"/>
+  </g>
+  <g fill="#16a34a"><circle cx="420" cy="185" r="10"/><circle cx="440" cy="200" r="8"/><circle cx="398" cy="205" r="7"/></g>
+  <g fill="#facc15"><circle cx="470" cy="180" r="6"/><circle cx="375" cy="190" r="6"/></g>
+  <path d="M520 130 q30 -40 70 -30" stroke="#fff" stroke-width="5" fill="none" opacity="0.5" stroke-linecap="round"/>
+  <text x="40" y="120" font-family="Segoe UI Black, Segoe UI" font-weight="900" font-size="64" fill="#fff" stroke="#7c2d12" stroke-width="2">PARTY</text>
+  <text x="40" y="190" font-family="Segoe UI Black, Segoe UI" font-weight="900" font-size="64" fill="#fff" stroke="#7c2d12" stroke-width="2">JOLLOF</text>
+  <rect x="40" y="215" width="170" height="52" rx="10" fill="#7c2d12"/>
+  <text x="125" y="252" text-anchor="middle" font-family="Segoe UI" font-weight="800" font-size="30" fill="#fde68a">20 MIN</text>
+</svg>

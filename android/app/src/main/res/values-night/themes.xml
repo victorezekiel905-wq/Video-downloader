@@ -5,7 +5,7 @@
     <color name="brand_container">#312E81</color>
     <color name="brand_on_container">#E0E7FF</color>
 
-    <style name="Theme.ClipFetch" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.SwiftCipher" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/brand</item>
         <item name="colorOnPrimary">@color/brand_on</item>
         <item name="colorPrimaryContainer">@color/brand_container</item>

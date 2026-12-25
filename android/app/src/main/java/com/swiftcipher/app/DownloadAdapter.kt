@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.view.LayoutInflater
 import android.view.View
@@ -7,7 +7,7 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
-import com.clipfetch.app.databinding.ItemDownloadBinding
+import com.swiftcipher.app.databinding.ItemDownloadBinding
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import java.text.DateFormat

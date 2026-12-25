@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ClipFetch</string>
+    <string name="app_name">Swift Cipher</string>
+    <string name="signup_intro">Sign up with your email and a password. Your first 7 downloads are free.</string>
 
     <color name="brand">#4F46E5</color>
     <color name="brand_on">#FFFFFF</color>
@@ -8,7 +9,7 @@
     <color name="brand_on_container">#1E1B4B</color>
     <color name="launcher_bg">#4F46E5</color>
 
-    <style name="Theme.ClipFetch" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.SwiftCipher" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/brand</item>
         <item name="colorOnPrimary">@color/brand_on</item>
         <item name="colorPrimaryContainer">@color/brand_container</item>

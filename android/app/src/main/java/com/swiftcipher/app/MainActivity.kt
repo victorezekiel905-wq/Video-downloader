@@ -1,4 +1,4 @@
-package com.clipfetch.app
+package com.swiftcipher.app
 
 import android.Manifest
 import android.content.ActivityNotFoundException
@@ -22,7 +22,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import coil.load
-import com.clipfetch.app.databinding.ActivityMainBinding
+import com.swiftcipher.app.databinding.ActivityMainBinding
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.launch
@@ -81,6 +81,14 @@ class MainActivity : AppCompatActivity() {
             if (actionId == EditorInfo.IME_ACTION_GO) { fetch(); true } else false
         }
         b.pasteBtn.setOnClickListener { pasteFromClipboard() }
+        // A link pasted into the box (long-press → Paste) is looked up straight away, no button needed.
+        b.urlInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (count - before >= 8 && extractUrl(s?.toString().orEmpty()) != null) b.urlInput.post { if (b.fetchBtn.isEnabled) fetch() } // skip if already looking it up
+            }
+        })
         b.kindToggle.addOnButtonCheckedListener { _, id, checked ->
             if (checked) setKind(if (id == b.btnAudio.id) "audio" else "video")
         }
@@ -127,7 +135,7 @@ class MainActivity : AppCompatActivity() {
         handleShare(intent)
     }
 
-    /** "Share → ClipFetch" from TikTok, YouTube, Instagram, etc. */
+    /** "Share → Swift Cipher" from TikTok, YouTube, Instagram, etc. */
     private fun handleShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
         val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
@@ -165,7 +173,10 @@ class MainActivity : AppCompatActivity() {
         showHint("Getting video details…")
 
         lifecycleScope.launch {
+            // Unknown sites take longer (the page is opened and searched for the video): say so.
+            val slow = launch { kotlinx.coroutines.delay(7000); showHint("Still looking: opening the page to find the video…") }
             val result = Engine.fetchInfo(url)
+            slow.cancel()
             b.fetchBtn.isEnabled = true
             b.loading.isVisible = false
             result.onSuccess { info ->
@@ -192,7 +203,7 @@ class MainActivity : AppCompatActivity() {
 
         b.playlistCheck.isVisible = info.isPlaylist
         b.playlistCheck.isChecked = true
-        b.playlistCheck.text = "Download all ${info.count} items"
+        b.playlistCheck.text = "Download all ${info.count} items (untick to get only the first one)"
 
         b.previewCard.isVisible = true
     }
@@ -241,8 +252,222 @@ class MainActivity : AppCompatActivity() {
         action()
     }
 
+    // ---------- account ----------
+
+    private var awaitingPayment = false
+    private var expiryBeforePayment: String? = null
+
+    override fun onResume() {
+        super.onResume()
+        if (!Account.signedIn) {
+            startActivity(Intent(this, SignInActivity::class.java))
+            return
+        }
+        renderAccount()
+        lifecycleScope.launch {
+            try {
+                Account.refresh()
+                renderAccount()
+                if (awaitingPayment) checkPayment()
+                else if (isExpired(Account.status) && !expiredPromptShown) {
+                    expiredPromptShown = true          // once per app start, not every time it comes back
+                    showPaywall(limitReached = true)
+                }
+                startAutoRefresh()
+            } catch (e: AccountException) {
+                if (e.code == "signed_out" || e.code == "device_taken") {
+                    startActivity(Intent(this@MainActivity, SignInActivity::class.java))
+                }
+            }
+        }
+    }
+
+    private fun renderAccount() {
+        val s = Account.status
+        b.acctCard.isVisible = Account.signedIn
+        b.acctEmail.text = Account.email
+        b.acctEmail.setOnClickListener { confirmSignOut() }
+        b.subscribeBtn.setOnClickListener { showPaywall(limitReached = false) }
+        if (s == null) { b.planText.text = "Checking your account…"; return }
+        b.subscribeBtn.isVisible = true
+        when {
+            s.isAdmin -> { b.planText.text = "Admin · unlimited"; b.subscribeBtn.isVisible = false }
+            s.suspended -> {
+                b.planText.text = if (s.freeLeft > 0) "Premium stopped · ${s.freeLeft} free left" else "Premium stopped"
+                b.subscribeBtn.isVisible = false
+            }
+            s.unlimited -> { b.planText.text = "Unlimited"; b.subscribeBtn.isVisible = false }
+            s.subscribed -> {
+                b.planText.text = "Premium · until ${formatDate(s.subExpiresAt)}"
+                b.subscribeBtn.text = "Renew"
+            }
+            else -> {
+                b.planText.text = if (s.subExpiresAt != null && s.freeLeft == 0) "Premium ended ${formatDate(s.subExpiresAt)}"
+                                  else "${s.freeLeft} of ${s.freeLimit} free downloads left"
+                b.subscribeBtn.text = if (s.subExpiresAt != null) "Renew" else "Go Premium"
+            }
+        }
+    }
+
+    // ---- keep the plan up to date by itself while the app is open ----
+    // The server decides on every download, to the second. This only keeps the label honest:
+    // re-check when Premium is due to end, and every 5 minutes.
+    private var autoRefresh: kotlinx.coroutines.Job? = null
+    private var expiredPromptShown = false
+    private var paywallDialog: androidx.appcompat.app.AlertDialog? = null
+
+    /** Had Premium before, it has run out, and nothing else gives them downloads. */
+    private fun isExpired(s: AccountStatus?) =
+        s != null && s.subExpiresAt != null && !s.subscribed && !s.suspended && !s.isAdmin && !s.unlimited
+
+    private fun startAutoRefresh() {
+        autoRefresh?.cancel()
+        autoRefresh = lifecycleScope.launch {
+            while (true) {
+                val s = Account.status
+                val untilEnd = if (s != null && s.subscribed && !s.unlimited && !s.isAdmin) {
+                    val end = parseIso(s.subExpiresAt); val server = parseIso(s.serverTime)
+                    val skew = if (server != null) System.currentTimeMillis() - server else 0L
+                    end?.let { it + skew - System.currentTimeMillis() + 1500 }
+                } else null
+                kotlinx.coroutines.delay((untilEnd ?: Long.MAX_VALUE).coerceIn(1_000L, 5 * 60_000L))
+                val before = Account.status
+                val now = runCatching { Account.refresh() }.getOrNull() ?: continue
+                renderAccount()
+                if (before?.subscribed == true && !now.subscribed) {
+                    // Premium just ran out: show the payment window at once.
+                    if (now.suspended) message("Your Premium has been stopped.") else showPaywall(limitReached = true)
+                } else if (before?.subscribed == false && now.subscribed) {
+                    message(if (now.unlimited) "Unlimited downloads are now on." else "Premium is active until ${formatDate(now.subExpiresAt)}.")
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        autoRefresh?.cancel()
+    }
+
+    private fun parseIso(iso: String?): Long? = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .parse(iso!!.substring(0, 19))!!.time
+    }.getOrNull()
+
+    // Works on Android 7+ (java.time needs Android 8).
+    private fun formatDate(iso: String?): String = runCatching {
+        val parser = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+        val date = parser.parse(iso!!.substring(0, 19))!!
+        java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(date)
+    }.getOrDefault(iso.orEmpty())
+
+    private fun confirmSignOut() {
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Sign out?")
+            .setMessage("Signed in as ${Account.email}. This phone stays registered to this email.")
+            .setPositiveButton("Sign out") { _, _ ->
+                lifecycleScope.launch {
+                    Account.signOut()
+                    startActivity(Intent(this@MainActivity, SignInActivity::class.java))
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showPaywall(limitReached: Boolean) {
+        if (paywallDialog?.isShowing == true || isFinishing) return
+        val s = Account.status
+        if (s?.suspended == true) {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("Premium stopped")
+                .setMessage("Premium on this account was stopped by Swift Cipher. Please contact support.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val intro = when {
+            limitReached && s?.subExpiresAt != null -> "Your Premium ended on ${formatDate(s.subExpiresAt)}. Renew to keep downloading."
+            limitReached -> "You've used your ${Config.FREE_DOWNLOADS} free downloads. Subscribe to keep downloading."
+            s?.subscribed == true -> "Premium is active until ${formatDate(s.subExpiresAt)}. Paying again adds 30 more days."
+            else -> "Unlimited downloads for a month."
+        }
+        val price = Account.price()
+        val methods = if (price.currency == "NGN") "Pay by card, bank transfer or USSD (Flutterwave)"
+                      else "Pay by card: Visa, Mastercard and more (Flutterwave)"
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Go Premium: ${price.label} / month")
+            .setMessage("$intro\n\n• Unlimited downloads for 30 days\n• Up to 4K video, MP3 and whole playlists\n• $methods")
+            .setPositiveButton("Subscribe for ${price.label}") { _, _ -> startPayment() }
+            .setNegativeButton("Not now", null)
+            .show()
+            .also { paywallDialog = it }
+    }
+
+    private fun startPayment() {
+        lifecycleScope.launch {
+            try {
+                val link = Account.paymentLink()
+                expiryBeforePayment = Account.status?.subExpiresAt
+                awaitingPayment = true
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+                message("Complete the payment in your browser, then come back to Swift Cipher.")
+            } catch (e: AccountException) {
+                message(e.message ?: "Could not start the payment.")
+            }
+        }
+    }
+
+    /** After returning from the browser: payments can take a minute, so check a few times. */
+    private suspend fun checkPayment() {
+        repeat(12) {
+            val s = runCatching { Account.refresh() }.getOrNull()
+            renderAccount()
+            if (s != null && s.subscribed && s.subExpiresAt != expiryBeforePayment) {
+                awaitingPayment = false
+                message("Payment received. Premium is active until ${formatDate(s.subExpiresAt)}.")
+                return
+            }
+            kotlinx.coroutines.delay(5000)
+        }
+        awaitingPayment = false
+        message("We haven't received the payment yet. If you paid, it will show within a few minutes.")
+    }
+
     private fun startDownload() {
         val info = current ?: return
+        b.downloadBtn.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                // Ask the server first: one free download per video, or checks the subscription.
+                val playlist = info.isPlaylist && b.playlistCheck.isChecked
+                val s = Account.status
+                val units = if (!playlist) 1 else info.count.takeIf { it > 0 } ?: if (s?.subscribed == true) 1 else (s?.freeLeft ?: 1).coerceAtLeast(1)
+                val use = Account.consume(if (playlist) "playlist" else kind, info.url, units)
+                if (!launchDownload(info, use, playlist)) {
+                    // Counted, but Android didn't let the download start: give the free download back.
+                    if (use.id > 0) Account.refund(use.id)
+                    message("The download didn't start. Please tap Download again.")
+                }
+                renderAccount()
+            } catch (e: AccountException) {
+                renderAccount()
+                when (e.code) {
+                    "limit_reached" -> showPaywall(limitReached = true)
+                    "not_enough_free" -> { message(e.message ?: ""); showPaywall(limitReached = false) }
+                    "signed_out" -> startActivity(Intent(this@MainActivity, SignInActivity::class.java))
+                    else -> message(e.message ?: "Could not start the download.")
+                }
+            } finally {
+                b.downloadBtn.isEnabled = true
+            }
+        }
+    }
+
+    /** False if Android refused to start the download (see DownloadService.start). */
+    private fun launchDownload(info: MediaInfo, use: Account.Use, playlist: Boolean): Boolean {
         val item = DownloadItem(
             id = "${System.currentTimeMillis()}${(1000..9999).random()}",
             title = info.title,
@@ -251,13 +476,20 @@ class MainActivity : AppCompatActivity() {
             quality = if (kind == "audio") 0 else selectedQuality,
             site = info.site,
             url = info.url,
-            playlist = info.isPlaylist && b.playlistCheck.isChecked,
+            playlist = playlist,
+            useId = use.id,
+            maxItems = if (use.free && playlist) use.units else 0,
+            free = use.free,
+            fetchUrl = info.fetchUrl,
+            referer = info.referer,
+            cookie = info.cookie,
         )
-        DownloadService.start(this, item)
+        if (!DownloadService.start(this, item)) return false
         current = null
         b.previewCard.isVisible = false
         b.urlInput.setText("")
         message("Download started. It continues even if you leave the app.")
+        return true
     }
 
     private fun play(item: DownloadItem) {

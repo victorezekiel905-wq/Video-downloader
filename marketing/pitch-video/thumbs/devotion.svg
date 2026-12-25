@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#312e81"/><stop offset="0.55" stop-color="#db2777"/><stop offset="1" stop-color="#fb923c"/></linearGradient>
+    <radialGradient id="sun" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#fff7d6"/><stop offset="1" stop-color="#fde68a" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#sky)"/>
+  <circle cx="420" cy="270" r="150" fill="url(#sun)"/>
+  <circle cx="420" cy="270" r="52" fill="#fff3c4"/>
+  <path d="M0 290 Q120 230 250 280 T520 260 T640 270 V360 H0Z" fill="#1e1b4b"/>
+  <path d="M0 320 Q160 280 330 315 T640 300 V360 H0Z" fill="#0f0d2e"/>
+  <text x="40" y="96" font-family="Segoe UI" font-weight="300" font-size="40" fill="#fff" letter-spacing="6">MORNING</text>
+  <text x="40" y="160" font-family="Segoe UI Black, Segoe UI" font-weight="900" font-size="64" fill="#fff">DEVOTION</text>
+  <rect x="40" y="182" width="190" height="40" rx="20" fill="#fff" opacity="0.92"/>
+  <text x="135" y="209" text-anchor="middle" font-family="Segoe UI" font-weight="700" font-size="20" fill="#9d174d">FULL AUDIO</text>
+</svg>
