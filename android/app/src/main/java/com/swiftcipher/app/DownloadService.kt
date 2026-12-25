@@ -166,6 +166,8 @@ class DownloadService : Service() {
             .addOption("--no-simulate")
             .addOption("--no-mtime")
             .addOption("--no-warnings")
+            // Fetch 8 pieces of the video at once (most sites send videos in pieces): much faster.
+            .addOption("--concurrent-fragments", "8")
             .addOption("--color", "no_color")
             .addOption("-P", work.absolutePath)
             .addOption("--progress-template",
