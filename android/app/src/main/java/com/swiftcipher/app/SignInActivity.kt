@@ -54,14 +54,18 @@ class SignInActivity : AppCompatActivity() {
             b.submitBtn.isEnabled = false
             return
         }
-        // A phone that already has an account opens on "Sign in" and says which email it belongs to.
+        // A phone whose free downloads were used opens on "Sign in" and says which email used them.
+        // Another email can still be used here, but only with Premium.
         lifecycleScope.launch {
             val owner = Account.deviceOwner() ?: return@launch
+            deviceOwner = owner
             b.modeToggle.check(R.id.tabSignIn)
             setMode(Mode.SIGN_IN)
-            showError("This phone is registered to $owner. Sign in with that email.")
+            showError("This phone's free downloads were already used by $owner. Sign in with that email, or create a new account and subscribe.")
         }
     }
+
+    private var deviceOwner: String? = null
 
     private fun setMode(m: Mode) {
         mode = m
@@ -73,9 +77,10 @@ class SignInActivity : AppCompatActivity() {
             Mode.RESET -> "Set a new password"
         }
         b.intro.text = when (m) {
-            Mode.SIGN_UP -> getString(R.string.signup_intro)
+            Mode.SIGN_UP -> deviceOwner?.let { "The free downloads on this phone were already used by $it. A new account here can download after subscribing." }
+                ?: getString(R.string.signup_intro)
             Mode.SIGN_IN -> "Welcome back. Sign in with your email and password."
-            Mode.RESET -> "Choose a new password. This works on the phone where you created your account."
+            Mode.RESET -> "Choose a new password. This works only on the phone where this account was first used."
         }
         b.modeToggle.isVisible = !reset
         b.passwordLayout.hint = when (m) {

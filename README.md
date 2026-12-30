@@ -63,8 +63,27 @@ Notes:
 ## Website
 
 Plain HTML/CSS in `website/`. It can be hosted free on Cloudflare Pages, Netlify or GitHub Pages.
-The installers are too big for some hosts (GitHub's file limit is 100 MB), so publish them as
-GitHub Release assets and point the download buttons at those URLs.
+The download buttons point at this repository's **latest GitHub Release**, so the website never needs
+changing for a new version, wherever it is hosted:
+
+`https://github.com/victorezekiel905-wq/Video-downloader/releases/latest/download/<file>`
+
+## Releasing a new version
+
+1. Bump the version in `package.json` and in `android/app/build.gradle.kts` (`versionCode` + 1, `versionName`).
+2. Build: `npx electron-builder --win nsis --x64` and, in `android/`, `gradle assembleRelease`.
+3. Create a GitHub Release (tag `vX.Y.Z`) and attach the files with **exactly these names**
+   (the website links depend on them):
+
+   | Release file | Built file |
+   |---|---|
+   | `SwiftCipher-Setup.exe` | `dist\SwiftCipher-Setup-X.Y.Z.exe` |
+   | `SwiftCipher-android.apk` | `android\app\build\outputs\apk\release\app-arm64-v8a-release.apk` |
+   | `SwiftCipher-android-32bit.apk` | `android\app\build\outputs\apk\release\app-armeabi-v7a-release.apk` |
+   | `SwiftCipher-android-universal.apk` | `android\app\build\outputs\apk\release\app-universal-release.apk` (any phone, larger) |
+
+4. Database changes: run the new file in `backend/supabase/migrations/` in the Supabase SQL Editor.
+   Edge Function changes: `npx supabase functions deploy <name> --no-verify-jwt`.
 
 ## Legal
 

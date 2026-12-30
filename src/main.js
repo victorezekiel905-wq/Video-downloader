@@ -233,7 +233,8 @@ function registerIpc() {
       r = await account.consume(opts.playlist ? 'playlist' : opts.kind, opts.url, units);
       if (!r.ok) {
         if (r.error === 'device_not_registered') await account.refreshStatus();
-        return { blocked: r.error, message: r.message, account: account.publicState() };
+        // reason 'device_trial_used': this computer's free downloads were used by another account.
+        return { blocked: r.error, reason: r.reason, message: r.message, account: account.publicState() };
       }
       // Free downloads: never fetch more videos than were paid for with free downloads.
       opts.maxItems = r.subscribed ? 0 : units;
@@ -253,9 +254,10 @@ function registerIpc() {
   };
   ipcMain.handle('account-state', wrap(async () => {
     if (account.signedIn) { await account.refreshStatus(); return { licensingOff: LICENSING_OFF }; }
-    // Signed out: say whether this computer already has an account (to show "Sign in", not "Create account").
+    // Signed out: say whether this computer's free trial was already used, and by which (masked) email,
+    // so the window opens on "Sign in" and warns that a new account here must subscribe.
     let deviceOwner = null;
-    if (account.configured) { try { const h = await account.ownerHint(); if (h?.registered) deviceOwner = h.email; } catch {} }
+    if (account.configured) { try { const h = await account.ownerHint(); if (h?.registered) deviceOwner = h.email || 'another account'; } catch {} }
     return { licensingOff: LICENSING_OFF, deviceOwner };
   }));
   ipcMain.handle('account-sign-up', wrap((_e, email, password) => account.signUp(email, password)));

@@ -83,6 +83,7 @@ async function getDevice() {
   };
 }
 
+// Only from a database older than 2026-12-30 (it refused a second email on a computer outright).
 const takenMessage = (email) =>
   `This computer is already registered to ${email}, and its free downloads have been used by that account. ` +
   'Please sign in with that email. Using another email on this computer is not allowed.';
@@ -214,24 +215,19 @@ class Account {
 
   rpc(fn, args, auth = true) { return this.request(`/rest/v1/rpc/${fn}`, { body: args, auth }); }
 
-  /** Is this computer already registered? Returns { registered, email (masked) }. */
+  /**
+   * Has this computer's free trial been used? Returns { registered, email (masked first account) }.
+   * Another email can still sign in here, but the server gives it no free downloads on this
+   * computer: it goes straight to the payment window.
+   */
   ownerHint() {
     return this.rpc('device_owner_hint', { p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash }, false);
-  }
-
-  /** Refuses at once if this computer already belongs to a different email. */
-  async checkDevice(email) {
-    const hint = await this.ownerHint();
-    if (hint?.registered && hint.email !== maskEmail(email)) {
-      throw new AccountError(takenMessage(hint.email), 'device_taken', { registeredEmail: hint.email });
-    }
   }
 
   /** New account: email + password. No email code: the person is signed in straight away. */
   async signUp(email, password) {
     email = cleanEmail(email);
     checkNewPassword(password);
-    await this.checkDevice(email);
     let session;
     try {
       session = await this.request('/auth/v1/signup', { body: { email, password }, auth: false });
@@ -250,7 +246,6 @@ class Account {
   async signIn(email, password) {
     email = cleanEmail(email);
     if (!password) throw new AccountError('Enter your password.', 'bad_password');
-    await this.checkDevice(email);
     let session;
     try {
       session = await this.request('/auth/v1/token?grant_type=password', { body: { email, password }, auth: false });
@@ -447,11 +442,6 @@ function authError(e) {
 
 function isJwt(key) {
   return /^eyJ[\w-]*\.[\w-]+\.[\w-]+$/.test(String(key || ''));
-}
-
-function maskEmail(e) {
-  const [name, domain] = String(e).split('@');
-  return name && domain ? `${name[0]}***@${domain}` : '***';
 }
 
 module.exports = { Account, AccountError };

@@ -35,7 +35,14 @@ data class AccountStatus(
     val unlimited: Boolean = false,
     val suspended: Boolean = false,
     val serverTime: String? = null,
+    /** Another account already used this phone's free downloads: this account must subscribe to download here. */
+    val deviceTrialUsed: Boolean = false,
+    /** That other account's email, masked (e.g. "j***@gmail.com"). */
+    val deviceOwner: String? = null,
 ) {
+    /** No Premium and no free downloads left: nothing can be downloaded until a payment is made. */
+    val mustPay get() = !subscribed && !suspended && !isAdmin && !unlimited && freeLeft <= 0
+
     companion object {
         fun from(o: JSONObject) = AccountStatus(
             email = o.optString("email"),
@@ -49,6 +56,8 @@ data class AccountStatus(
             unlimited = o.optBoolean("unlimited"),
             suspended = o.optBoolean("suspended"),
             serverTime = o.optString("server_time").takeIf { it.isNotEmpty() && it != "null" },
+            deviceTrialUsed = o.optBoolean("device_trial_used"),
+            deviceOwner = o.optString("device_owner").takeIf { it.isNotEmpty() && it != "null" },
         )
     }
 }
@@ -67,7 +76,9 @@ class AccountException(
  *
  * Android does not let apps read the real MAC address (it returns 02:00:00:00:00:00 since
  * Android 10), so the phone is identified by its Android device ID instead, which survives
- * uninstalling and reinstalling the app.
+ * uninstalling and reinstalling the app, plus its Widevine hardware ID, which also survives a
+ * factory reset. A phone's 7 free downloads are given once: another email signed in on the same
+ * phone can use the app only with Premium (the server decides; see 20261230000000_device_trial.sql).
  */
 object Account {
     private const val PREFS = "account"
@@ -83,9 +94,18 @@ object Account {
     @SuppressLint("HardwareIds")
     fun init(context: Context) {
         ctx = context.applicationContext
-        val androidId = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
-        deviceId = sha("android:$androidId")
+        val androidId = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
+            ?.takeIf { it.length >= 8 && it != "9774d56d682e549c" && it.any { c -> c != '0' } }
+        // A few phones report no Android ID, or one known to be shared by many phones. Those get an ID
+        // made for this install instead, so different phones are never taken for the same one.
+        deviceId = sha(if (androidId != null) "android:$androidId" else "install:${installId()}")
         hwHash = widevineId()?.let { sha("hw:$it") }
+    }
+
+    /** Random ID kept for as long as the app is installed (its own file: signing out doesn't clear it). */
+    private fun installId(): String {
+        val p = ctx.getSharedPreferences("install", Context.MODE_PRIVATE)
+        return p.getString("id", null) ?: java.util.UUID.randomUUID().toString().also { p.edit().putString("id", it).apply() }
     }
 
     private fun widevineId(): String? = runCatching {
@@ -97,6 +117,7 @@ object Account {
         }
     }.getOrNull()?.takeIf { it.length >= 16 }
 
+    // Only servers older than the 2026-12-30 database update refuse a second email outright.
     private fun takenMessage(owner: String) =
         "This phone is already registered to $owner, and its free downloads have been used by that account. " +
         "Please sign in with that email. Using another email on this phone is not allowed."
@@ -108,11 +129,6 @@ object Account {
     private fun sha(s: String): String =
         MessageDigest.getInstance("SHA-256").digest("swiftcipher:$s".toByteArray())
             .joinToString("") { "%02x".format(it) }
-
-    private fun maskEmail(e: String): String {
-        val parts = e.split("@")
-        return if (parts.size == 2 && parts[0].isNotEmpty()) "${parts[0][0]}***@${parts[1]}" else "***"
-    }
 
     // ---------- HTTP ----------
 
@@ -248,16 +264,7 @@ object Account {
     private fun ownerHint(): JSONObject = rpc("device_owner_hint", JSONObject()
         .put("p_device_id", deviceId).put("p_mac_hash", JSONObject.NULL).put("p_hw_hash", hwHash ?: JSONObject.NULL), auth = false)
 
-    /** Refuses at once if this phone already belongs to a different email. */
-    private fun checkDevice(email: String) {
-        val hint = ownerHint()
-        if (hint.optBoolean("registered") && hint.optString("email") != maskEmail(email)) {
-            val owner = hint.optString("email")
-            throw AccountException(takenMessage(owner), "device_taken", owner)
-        }
-    }
-
-    /** The (masked) email this phone is registered to, or null. Used to open on "Sign in". */
+    /** The (masked) email that used this phone's free downloads, or null. Used to open on "Sign in". */
     suspend fun deviceOwner(): String? = withContext(Dispatchers.IO) {
         runCatching { ownerHint() }.getOrNull()?.takeIf { it.optBoolean("registered") }?.optString("email")
     }
@@ -283,7 +290,6 @@ object Account {
     suspend fun signUp(rawEmail: String, password: String): AccountStatus = withContext(Dispatchers.IO) {
         val email = cleanEmail(rawEmail)
         checkNewPassword(password)
-        checkDevice(email)
         val session = try {
             call("/auth/v1/signup", JSONObject().put("email", email).put("password", password), auth = false)
         } catch (e: AccountException) {
@@ -301,7 +307,6 @@ object Account {
     suspend fun signIn(rawEmail: String, password: String): AccountStatus = withContext(Dispatchers.IO) {
         val email = cleanEmail(rawEmail)
         if (password.isEmpty()) throw AccountException("Enter your password.", "bad_password")
-        checkDevice(email)
         val session = try {
             call("/auth/v1/token?grant_type=password", JSONObject().put("email", email).put("password", password), auth = false)
         } catch (e: AccountException) {
@@ -357,7 +362,10 @@ object Account {
         if (r.has("email")) status = AccountStatus.from(r)
         if (!r.optBoolean("ok")) {
             val err = r.optString("error")
-            if (err == "limit_reached") throw AccountException("You've used your ${Config.FREE_DOWNLOADS} free downloads.", "limit_reached")
+            // reason "device_trial_used": another account already used this phone's free downloads.
+            if (err == "limit_reached") throw AccountException(
+                r.optString("message").ifEmpty { "You've used your ${Config.FREE_DOWNLOADS} free downloads." },
+                "limit_reached", reason = r.optString("reason").ifEmpty { null })
             if (err == "not_enough_free") throw AccountException(r.optString("message"), err)
             if (err == "device_not_registered") refresh()
             throw AccountException("Could not start the download. Please try again.", err)

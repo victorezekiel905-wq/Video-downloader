@@ -2,8 +2,9 @@
 
 How the system works:
 
-- A user creates an account with their **email and a password** and goes straight into the app. There's no email code and no email setup. Their computer or phone is then **tied to that email**. A different email can't register the same device. The app shows which email it belongs to, for example `v***@gmail.com`.
-- Forgotten password: the user can set a new one on the computer or phone where they use Swift Cipher. Anywhere else, you set a new one for them in the admin panel (**Set password**).
+- A user creates an account with their **email and a password** and goes straight into the app. There's no email code and no email setup.
+- **One free trial per device, for good.** The first account on a computer or phone gets that device's 7 free downloads. Another email can sign in on the same device, but gets **no free downloads there**: it goes straight to the payment window, and the admin dashboard flags it (**Flagged: shared device**). The app says which email used the device's free downloads, for example `v***@gmail.com`. Deleting accounts, freeing devices or reinstalling never gives a device a second free trial.
+- Forgotten password: the user can set a new one on the computer or phone where the account was first used. Anywhere else, you set a new one for them in the admin panel (**Set password**).
 - Each account gets **exactly 7 free downloads**. The 8th asks for payment. A failed or cancelled download is given back only if nothing finished downloading (at most 3 times per account).
 - After that, the user pays monthly through Flutterwave. Each payment adds 30 days. Nothing renews automatically: when the 30 days end, Premium closes at once and the payment window opens. Paying again opens it at once.
   - **Nigeria: ₦1,499 / month** (card, bank transfer or USSD).
@@ -34,8 +35,9 @@ You need two free accounts: **Supabase** (the database and server) and **Flutter
    - It creates the tables, the rules (7 free downloads, device lock, Premium, refunds), the payment check, your super-admin account and the keep-awake function.
    - It is safe to run again later. It never resets accounts, payments or prices you've changed.
    - If the SQL Editor warns that the query contains destructive operations, that's expected: the file removes old versions of its own functions before re-creating them. Confirm to run it.
-   - (The same SQL is also in `backend/supabase/migrations/`, split into 7 files. You don't need to run those as well.)
-   - **Already ran an older copy?** Run **`Swift Cipher - admin dashboard update.sql`** once instead. It adds the admin dashboard and payment tracking without touching anything else.
+   - Then run **`Swift Cipher - database update 2026-12-30.sql`** the same way (the one-free-trial-per-device rule). At the end it shows one row: **Swift Cipher update 2026-12-30 installed**.
+   - (The same SQL is also in `backend/supabase/migrations/`, split into 8 files. You don't need to run those as well.)
+   - **Already ran an older copy?** Run **`Swift Cipher - admin dashboard update.sql`** (if you haven't yet), then **`Swift Cipher - database update 2026-12-30.sql`**. Both keep every account, payment and price, and are safe to run twice.
 3. **Let new accounts open straight away.** Go to **Authentication → Sign In / Providers**:
    - **Allow new users to sign up:** ON.
    - **Confirm email:** OFF. This is the important one. With it on, new accounts would wait for an email that never comes.
@@ -146,7 +148,7 @@ Notes:
 - **Who is admin:** the emails in the `admins` table. Your admin email is added by your private all-in-one setup SQL (it is deliberately not stored in this repository). The admin is also tied to that email's own login (`admins.user_id`): if that login were ever deleted, a new sign-up with the same email would **not** be admin until you tie it again in the SQL Editor.
 - **What admins get:** sign in with that email in the Windows app and you get unlimited downloads without paying, and an **Admin** button at the top.
 - **Admin dashboard** (the **Admin** button):
-  - Counts you can click to list those accounts: **All accounts, Active Premium, Expired, Paying customers, Free trial, Trial used up** (must pay now), **Unlimited, Stopped**.
+  - Counts you can click to list those accounts: **All accounts, Active Premium, Expired, Paying customers, Free trial, Trial used up** (must pay now), **Unlimited, Stopped, Flagged: shared device** (a second email on a computer or phone whose free trial another account used; hover the **Shared device** tag to see which account).
   - **Money received** (Live payments only): last 30 days and in total.
   - Each account shows its status, Premium end date, free downloads used, devices (Windows/Android), payments and when it was last used.
   - **Payments** tab: every checkout (Waiting/Paid, Test/Live), and whether payments are set up right: Live or Test mode, secret key accepted, webhook secret set, and the last notice received from Flutterwave.
@@ -156,7 +158,7 @@ Notes:
   - **Unlimited on / off:** free downloads with no end date (lets someone run by default).
   - **Stop:** turns their Premium off at once. Remaining days are kept, and they can't pay while stopped.
   - **Continue:** turns it back on.
-  - **Free devices:** releases their devices, for a customer who changed computers or phones.
+  - **Free devices:** releases their devices, for a customer who changed computers or phones (more than 3). The devices' free downloads are not given again to anyone.
   - **Set password:** for a customer who forgot their password and isn't on their own device. Type the new password in **New password**, click **Set password** on their row, then tell them the new password.
 - **Who you can manage:** only people who have signed in at least once. The panel says so if you try someone else.
 - **Audit log:** every admin action is recorded in the `admin_actions` table.
@@ -180,8 +182,8 @@ update prices set amount = 1.49 where currency = 'USD';
 update accounts set sub_expires_at = greatest(coalesce(sub_expires_at, now()), now()) + interval '30 days'
 where email = 'customer@example.com';
 
--- Free a device so it can be registered to a different email (customer support):
-delete from devices where user_id = (select user_id from accounts where email = 'old@example.com');
+-- Accounts flagged for using a device whose free trial another account used:
+select email, device_owner, state from _admin_rows() where shared_device order by created_at desc;
 
 -- Recent payments:
 select * from payments order by created_at desc limit 50;
@@ -191,9 +193,9 @@ select * from payments order by created_at desc limit 50;
 
 **What is enforced by the server** (the app can't change it):
 - **Sign-in required:** no downloads, and not even video previews, without a signed-in account (email + password).
-- **Forgotten passwords** can be reset only on a device already registered to that email, or by an admin. Nobody can take over someone else's account by typing their email.
+- **Forgotten passwords** can be reset only on the device where that account was first used, or by an admin. Nobody can take over someone else's account by typing their email, even on a shared computer.
 - **Exactly 7 free videos per account.** A playlist counts one per video, and it is refused if there aren't enough free downloads left.
-- **One account per device.** A device is recognised by its machine ID, MAC address **and** hardware ID: the motherboard UUID on Windows, the Widevine ID on Android. These survive reinstalling Windows, factory resets, and changing the MAC. If someone uses another email on it, they're refused and told which email it belongs to.
+- **One free trial per device.** A device is recognised by its machine ID, MAC address **and** hardware ID: the motherboard UUID on Windows, the Widevine ID on Android. Matching any one of them is enough, so reinstalling Windows, a factory reset or changing the MAC doesn't give new free downloads. Another email on the same device can sign in and pay, but never gets that device's free downloads, and is flagged in the dashboard.
 - **At most 3 devices per account,** so one paid account can't be shared around. The admin **Free devices** button handles customers who change computers.
 - **Refunds for failed or cancelled downloads:** at most 3 in an account's lifetime. Nothing is refunded if any file was saved, and unfinished pieces are deleted.
 - **Premium:**
@@ -207,3 +209,4 @@ select * from payments order by created_at desc limit 50;
 - **The download engine is free software.** Swift Cipher uses yt-dlp, which is free and public. A technical person can download yt-dlp from GitHub and use it directly without Swift Cipher. The paywall is for Swift Cipher's convenience, not for yt-dlp itself.
 - **Modified apps:** someone with programming skills could build a modified copy of the app. The server still won't give them free downloads beyond the rules above, but a fully rewritten client can skip asking. On Android, Google's Play Integrity check can block modified apps only if the app is distributed through the Play Store.
 - **Several devices:** a person with several computers or phones can create one account per device, each with 7 free downloads.
+- **Device IDs come from the device.** Someone technical who changes all of a computer's IDs, or runs the app in a fresh virtual machine, looks like a new device. Rarely, a low-cost phone reports the same hardware ID as another phone: its owner would be flagged by mistake. If a flagged customer insists the device is theirs alone, use **Give time** as goodwill.

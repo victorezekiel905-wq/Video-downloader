@@ -142,7 +142,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
-            android:text="You get 7 free downloads. One account per phone."
+            android:text="7 free downloads per phone. Another email on the same phone needs Premium."
             android:textAppearance="?attr/textAppearanceBodySmall"
             android:textColor="?android:attr/textColorSecondary" />
     </LinearLayout>

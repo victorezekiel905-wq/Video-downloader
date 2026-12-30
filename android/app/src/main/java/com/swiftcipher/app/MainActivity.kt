@@ -269,11 +269,14 @@ class MainActivity : AppCompatActivity() {
                 Account.refresh()
                 renderAccount()
                 if (awaitingPayment) checkPayment()
-                else if (isExpired(Account.status) && !expiredPromptShown) {
-                    expiredPromptShown = true          // once per app start, not every time it comes back
+                else if (mustPay(Account.status) && promptedFor != Account.email) {
+                    // Can't download anything (free downloads used, Premium ended, or another account used
+                    // this phone's free downloads): show the payment window. Once per app start and account.
+                    promptedFor = Account.email
                     // Paid, but left before Premium showed (or Flutterwave's notice was lost): check once first.
                     if (Account.verifyPayments() > 0) { Account.refresh(); renderAccount() }
-                    if (isExpired(Account.status)) showPaywall(limitReached = true)
+                    if (mustPay(Account.status)) showPaywall(limitReached = true)
+                    else Account.status?.takeIf { it.subscribed }?.let { message("Payment received. Premium is active until ${formatDate(it.subExpiresAt)}.") }
                 }
                 startAutoRefresh()
             } catch (e: AccountException) {
@@ -304,8 +307,11 @@ class MainActivity : AppCompatActivity() {
                 b.subscribeBtn.text = "Renew"
             }
             else -> {
-                b.planText.text = if (s.subExpiresAt != null && s.freeLeft == 0) "Premium ended ${formatDate(s.subExpiresAt)}"
-                                  else "${s.freeLeft} of ${s.freeLimit} free downloads left"
+                b.planText.text = when {
+                    s.subExpiresAt != null && s.freeLeft == 0 -> "Premium ended ${formatDate(s.subExpiresAt)}"
+                    s.deviceTrialUsed -> "No free downloads on this phone"
+                    else -> "${s.freeLeft} of ${s.freeLimit} free downloads left"
+                }
                 b.subscribeBtn.text = if (s.subExpiresAt != null) "Renew" else "Go Premium"
             }
         }
@@ -315,12 +321,15 @@ class MainActivity : AppCompatActivity() {
     // The server decides on every download, to the second. This only keeps the label honest:
     // re-check when Premium is due to end, and every 5 minutes.
     private var autoRefresh: kotlinx.coroutines.Job? = null
-    private var expiredPromptShown = false
+    private var promptedFor: String? = null      // account the payment window was shown for at start
     private var paywallDialog: androidx.appcompat.app.AlertDialog? = null
 
     /** Had Premium before, it has run out, and nothing else gives them downloads. */
     private fun isExpired(s: AccountStatus?) =
         s != null && s.subExpiresAt != null && !s.subscribed && !s.suspended && !s.isAdmin && !s.unlimited
+
+    /** Nothing can be downloaded until a payment is made (Premium ended, or no free downloads left). */
+    private fun mustPay(s: AccountStatus?) = s != null && (isExpired(s) || s.mustPay)
 
     private fun startAutoRefresh() {
         autoRefresh?.cancel()
@@ -368,7 +377,7 @@ class MainActivity : AppCompatActivity() {
     private fun confirmSignOut() {
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("Sign out?")
-            .setMessage("Signed in as ${Account.email}. This phone stays registered to this email.")
+            .setMessage("Signed in as ${Account.email}.\n\nThis phone's free downloads are not given again to another email: a new account here needs Premium.")
             .setPositiveButton("Sign out") { _, _ ->
                 lifecycleScope.launch {
                     Account.signOut()
@@ -392,6 +401,8 @@ class MainActivity : AppCompatActivity() {
         }
         val intro = when {
             limitReached && s?.subExpiresAt != null -> "Your Premium ended on ${formatDate(s.subExpiresAt)}. Renew to keep downloading."
+            limitReached && s?.deviceTrialUsed == true ->
+                "The free downloads on this phone were already used by ${s.deviceOwner ?: "another account"}. Subscribe to download with this account."
             limitReached -> "You've used your ${Config.FREE_DOWNLOADS} free downloads. Subscribe to keep downloading."
             s?.subscribed == true -> "Premium is active until ${formatDate(s.subExpiresAt)}. Paying again adds 30 more days."
             else -> "Unlimited downloads for a month."

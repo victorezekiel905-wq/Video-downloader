@@ -49,6 +49,8 @@ grant select on public.payments to service_role;
 
 alter table public.admin_actions add column if not exists detail text;
 
+-- (Dropped first: later updates add columns, and Postgres can't change a function's columns in place.)
+drop function if exists public._admin_rows();
 create or replace function public._admin_rows()
 returns table (
   user_id uuid, email text, state text, is_admin boolean, premium boolean, unlimited boolean, suspended boolean,

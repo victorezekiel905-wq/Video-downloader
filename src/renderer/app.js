@@ -403,6 +403,7 @@ function renderAccount(state) {
     if (s.free_left === 0) acct.chip.classList.add('empty');
     acct.chip.textContent = s.sub_expires_at && s.free_left === 0
       ? `Premium ended ${fmtDate(s.sub_expires_at)}`
+      : s.device_trial_used ? 'No free downloads on this computer'
       : `${s.free_left} of ${s.free_limit} free downloads left`;
     acct.topSub.textContent = s.sub_expires_at ? 'Renew' : 'Go Premium';
   }
@@ -447,12 +448,16 @@ setInterval(() => silentRefresh(true), 5 * 60_000);
 
 // The sign-in window has three modes: 'up' (create account), 'in' (sign in), 'reset' (forgot password).
 let siMode = 'up';
+let deviceOwnerHint = null;   // masked email of the account that used this computer's free downloads
 function setSignInMode(mode) {
   siMode = mode;
   const up = mode === 'up', reset = mode === 'reset';
   $('siTitle').textContent = up ? 'Create your Swift Cipher account' : reset ? 'Set a new password' : 'Sign in to Swift Cipher';
-  acct.siIntro.textContent = up ? 'Sign up with your email and a password. Your first 7 downloads are free.'
-    : reset ? 'Choose a new password. This works on the computer where you created your account.'
+  acct.siIntro.textContent = up
+    ? deviceOwnerHint
+      ? `The free downloads on this computer were already used by ${deviceOwnerHint}. A new account here can download after subscribing.`
+      : 'Sign up with your email and a password. Your first 7 downloads are free.'
+    : reset ? 'Choose a new password. This works only on the computer where this account was first used.'
     : 'Welcome back. Sign in with your email and password.';
   $('siTabs').classList.toggle('hidden', reset);
   for (const [id, on] of [['siTabUp', up], ['siTabIn', mode === 'in']]) {
@@ -478,7 +483,7 @@ function showSignIn(message, mode) {
 
 function handleBlocked(res) {
   switch (res.blocked) {
-    case 'limit_reached': openPaywall(true); break;
+    case 'limit_reached': openPaywall(res.reason === 'device_trial_used' ? 'device' : true); break;
     case 'not_enough_free': toast(res.message); openPaywall(false); break;
     case 'signed_out': showSignIn(res.message || 'Please sign in to download.', 'in'); break;
     default: toast(res.message || 'Could not start the download. Please try again.');
@@ -513,6 +518,8 @@ acct.siForm.addEventListener('submit', async (e) => {
   renderAccount(r.account);
   if (isExpired(r.account.status)) { openPaywall(true); return; }
   const s = r.account.status;
+  if (needsDevicePay(s)) { openPaywall('device'); return; }   // this computer's free trial was used by another account
+  if (mustPay(s)) { openPaywall(true); return; }               // free downloads already used up
   const left = s ? s.free_left : 7;
   toast(mode === 'up' ? `Welcome to Swift Cipher! You have ${left} free downloads.`
     : s && s.subscribed ? 'Welcome back! Premium is active.' : `Signed in. You have ${left} free downloads.`);
@@ -525,13 +532,18 @@ acct.email.addEventListener('click', async () => {
   showSignIn('', 'in');
 });
 
+// limitReached: true (free downloads used up / Premium ended), 'device' (this computer's free downloads
+// were used by another account), or false (the person chose to subscribe).
 function openPaywall(limitReached) {
   const s = accountState && accountState.status;
   if (s && s.suspended) {
     toast('Premium on this account was stopped by Swift Cipher. Please contact support.');
     return;
   }
-  acct.payIntro.textContent = limitReached
+  const deviceUsed = limitReached === 'device' && !(s && s.sub_expires_at);
+  acct.payIntro.textContent = deviceUsed
+    ? `The free downloads on this computer were already used by ${(s && s.device_owner) || 'another account'}. Subscribe to download with this account.`
+    : limitReached
     ? s && s.sub_expires_at
       ? `Your Premium ended on ${fmtDate(s.sub_expires_at)}. Renew to keep downloading.`
       : "You've used your 7 free downloads. Subscribe to keep downloading."
@@ -618,6 +630,7 @@ const FILTERS = [
   ['all', 'All accounts', 'accounts'], ['active', 'Active Premium', 'active'], ['expired', 'Expired', 'expired'],
   ['paid', 'Paying customers', 'paid'], ['trial', 'Free trial', 'trial'], ['trial_over', 'Trial used up', 'trial_over'],
   ['unlimited', 'Unlimited', 'unlimited'], ['stopped', 'Stopped', 'stopped'],
+  ['flagged', 'Flagged: shared device', 'flagged'],
 ];
 
 function fmtDateTime(iso) {
@@ -686,6 +699,12 @@ async function loadAdmin() {
     const email = el('td', 'email', a.email); email.title = `${a.email}\nJoined ${fmtDate(a.created_at)}`;
     const [label, cls] = STATE_TAG[state] || [state, ''];
     const st = el('td'); st.append(el('span', `tag ${cls}`, label));
+    if (a.shared_device) {
+      // Signed in on a computer or phone whose free trial another account used: no free downloads there.
+      const flag = el('span', 'tag warn flag', 'Shared device');
+      flag.title = `Uses a device first used by ${a.device_owner || 'a deleted account'}. No free downloads there: must pay.`;
+      st.append(' ', flag);
+    }
     const until = el('td', 'small', state === 'active' ? fmtDate(a.sub_expires_at)
       : state === 'expired' ? `ended ${fmtDate(a.sub_expires_at)}`
       : (state === 'stopped' && a.sub_expires_at) ? `paused (${fmtDate(a.sub_expires_at)})`
@@ -787,7 +806,7 @@ admin.rows.addEventListener('click', async (e) => {
     unlimited_off: `Turn off unlimited downloads for ${email}?`,
     stop: `Stop Premium for ${email} now? Their remaining time is kept until you continue it.`,
     resume: `Continue Premium for ${email}?`,
-    release_devices: `Free all devices of ${email}? Use this only to move a customer to a new computer or phone. A freed device can be registered to another email (with new free downloads).`,
+    release_devices: `Free all devices of ${email}? Use this only to move a customer to a new computer or phone. (A device's free downloads are never given again, even to another email.)`,
   };
   if (action === 'grant' && !(amount >= 1 && amount <= UNIT_MAX[unit])) {
     admin.error.textContent = `Choose between 1 and ${UNIT_MAX[unit]} ${unit}.`; return;
@@ -830,8 +849,9 @@ async function initAccount() {
     return;
   }
   if (!r.account.signedIn) {
-    // A computer that already has an account opens on "Sign in"; a new one on "Create account".
-    if (r.deviceOwner) showSignIn(`This computer is registered to ${r.deviceOwner}. Sign in with that email.`, 'in');
+    // A computer whose free trial was used opens on "Sign in"; a new one on "Create account".
+    deviceOwnerHint = r.deviceOwner || null;
+    if (r.deviceOwner) showSignIn(`This computer's free downloads were already used by ${r.deviceOwner}. Sign in with that email, or create a new account and subscribe.`, 'in');
     else showSignIn('', 'up');
   }
   else if (!r.ok) toast(r.error);
@@ -844,12 +864,24 @@ async function initAccount() {
       if (c.ok && c.applied && s && s.subscribed) { toast(`Payment received. Premium is active until ${fmtDate(s.sub_expires_at)}.`); return; }
     }
     if (isExpired(s)) openPaywall(true);                      // opened the app after Premium ended
+    else if (needsDevicePay(s)) openPaywall('device');        // another account used this computer's free trial
+    else if (mustPay(s)) openPaywall(true);                   // free downloads used up: nothing works until paid
   }
+}
+
+// No Premium and no free downloads left: nothing can be downloaded until a payment is made.
+function mustPay(s) {
+  return !!(s && !s.subscribed && !s.suspended && !s.is_admin && !s.unlimited && s.free_left <= 0);
 }
 
 // Had Premium before, it has run out, and nothing else gives them downloads.
 function isExpired(s) {
   return !!(s && s.sub_expires_at && !s.subscribed && !s.suspended && !s.is_admin && !s.unlimited);
+}
+
+// Signed in on a computer whose free downloads another account already used, without Premium.
+function needsDevicePay(s) {
+  return !!(s && s.device_trial_used && !s.subscribed && !s.suspended && !s.is_admin && !s.unlimited);
 }
 
 // ---------- start ----------
