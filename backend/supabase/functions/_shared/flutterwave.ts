@@ -48,21 +48,49 @@ export const json = (data: unknown, status = 200) =>
     headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
   });
 
+/** Test-mode keys (FLWSECK_TEST-...) take test cards only: no real money. */
+export const testMode = () => /^FLWSECK_TEST/i.test(env('FLW_SECRET_KEY'));
+
+/** Compares two secrets in constant time, so the webhook secret can't be guessed from response times. */
+export function sameSecret(given: string, expected: string): boolean {
+  const a = new TextEncoder().encode(given), b = new TextEncoder().encode(expected);
+  if (a.length === 0 || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+/** Records a payment notice for the admin dashboard (never fails the payment itself). */
+export async function logEvent(source: string, flwTxId: unknown, txRef: unknown, result: string) {
+  try {
+    await adminClient().from('payment_events').insert({
+      source, result,
+      flw_tx_id: flwTxId == null ? null : String(flwTxId).slice(0, 64),
+      tx_ref: typeof txRef === 'string' ? txRef.slice(0, 80) : null,
+    });
+  } catch { /* logging only */ }
+}
+
+type Applied = { ok: boolean; reason: string; detail?: string; tx_ref?: string; flw_tx_id?: unknown };
+
+async function flwGet(path: string) {
+  const res = await fetch(`${FLW_API}${path}`, { headers: { Authorization: `Bearer ${env('FLW_SECRET_KEY')}` } });
+  const body = await res.json().catch(() => null);
+  return { res, body };
+}
+
 /**
- * Never trust a redirect or webhook body on its own: ask Flutterwave directly whether the
- * transaction really succeeded. The database then checks it was paid in full, in the same
- * currency the checkout was created in, before crediting 30 days.
+ * Never trust a redirect or webhook body on its own: Flutterwave itself (with our secret key) must say
+ * the transaction succeeded. The database then checks it is one of our checkouts, paid in full, in the
+ * same currency the checkout was created in, before crediting 30 days.
  * Safe to call more than once for the same payment (apply_payment is idempotent).
  */
-export async function verifyAndApply(transactionId: string | number) {
-  const res = await fetch(`${FLW_API}/transactions/${encodeURIComponent(String(transactionId))}/verify`, {
-    headers: { Authorization: `Bearer ${env('FLW_SECRET_KEY')}` },
-  });
-  const body = await res.json().catch(() => null);
+async function applyVerified(res: Response, body: any, expectedRef?: string): Promise<Applied> {
   const d = body?.data;
   if (!res.ok || body?.status !== 'success' || !d) return { ok: false, reason: 'verify_failed' };
-  if (d.status !== 'successful') return { ok: false, reason: `payment_${d.status}` };
-  if (typeof d.tx_ref !== 'string' || !d.tx_ref.startsWith('SC-')) return { ok: false, reason: 'not_swiftcipher' };
+  if (d.status !== 'successful') return { ok: false, reason: `payment_${d.status}`, tx_ref: d.tx_ref, flw_tx_id: d.id };
+  if (typeof d.tx_ref !== 'string' || !d.tx_ref.startsWith('SC-')) return { ok: false, reason: 'not_swiftcipher', flw_tx_id: d.id };
+  if (expectedRef && d.tx_ref !== expectedRef) return { ok: false, reason: 'wrong_reference', flw_tx_id: d.id };
 
   const { data, error } = await adminClient().rpc('apply_payment', {
     p_tx_ref: d.tx_ref,
@@ -70,6 +98,29 @@ export async function verifyAndApply(transactionId: string | number) {
     p_amount: Number(d.amount),
     p_currency: String(d.currency),
   });
-  if (error) return { ok: false, reason: 'db_error', detail: error.message };
-  return { ok: data === 'ok' || data === 'already_applied', reason: data as string };
+  if (error) return { ok: false, reason: 'db_error', detail: error.message, tx_ref: d.tx_ref, flw_tx_id: d.id };
+  return { ok: data === 'ok' || data === 'already_applied', reason: data as string, tx_ref: d.tx_ref, flw_tx_id: d.id };
+}
+
+/** For the webhook and the return page: they know Flutterwave's transaction id. */
+export async function verifyAndApply(transactionId: string | number): Promise<Applied> {
+  const { res, body } = await flwGet(`/transactions/${encodeURIComponent(String(transactionId))}/verify`);
+  return applyVerified(res, body);
+}
+
+/** For "I have paid": we only know our own reference (tx_ref) for the checkout. */
+export async function verifyReferenceAndApply(txRef: string): Promise<Applied> {
+  const { res, body } = await flwGet(`/transactions/verify_by_reference?tx_ref=${encodeURIComponent(txRef)}`);
+  return applyVerified(res, body, txRef);
+}
+
+/** Admin only: is payment set up right? (Test or Live keys, key accepted, webhook secret set.) */
+export async function paymentHealth() {
+  const h = { mode: 'unknown', key_ok: false, webhook_secret_set: !!Deno.env.get('FLW_SECRET_HASH') };
+  try {
+    h.mode = testMode() ? 'test' : 'live';
+    const { res, body } = await flwGet('/balances');
+    h.key_ok = res.ok && body?.status === 'success';
+  } catch { /* key missing */ }
+  return h;
 }

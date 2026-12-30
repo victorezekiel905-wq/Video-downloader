@@ -402,6 +402,15 @@ object Account {
         link
     }
 
+    /**
+     * "I have paid": the server asks Flutterwave directly about this account's recent checkouts (in case
+     * Flutterwave's payment notice is slow or lost) and turns Premium on for any that really succeeded.
+     * Returns how many were credited (0 if none, or if the check isn't available).
+     */
+    suspend fun verifyPayments(): Int = withContext(Dispatchers.IO) {
+        runCatching { call("/functions/v1/check-payment", JSONObject(), auth = true).optInt("applied", 0) }.getOrDefault(0)
+    }
+
     suspend fun signOut() = withContext(Dispatchers.IO) {
         runCatching { if (signedIn) call("/auth/v1/logout", JSONObject(), auth = true) }
         clearSession()

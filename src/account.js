@@ -346,12 +346,33 @@ class Account {
     return r.link;
   }
 
+  /**
+   * "I have paid": the server asks Flutterwave directly about this account's recent checkouts (in case
+   * Flutterwave's notice was slow or lost) and turns Premium on for any that really succeeded.
+   * For admins it also returns { health } (Test/Live mode, key accepted, webhook secret set).
+   */
+  async checkPayments() {
+    try {
+      return await this.request('/functions/v1/check-payment', { body: {} });
+    } catch (e) {
+      if (e.status === 404) return { ok: false, missing: true };   // function not uploaded yet
+      throw e;
+    }
+  }
+
   // ---------- admin (the server refuses these for non-admins) ----------
 
   get isAdmin() { return !!this.status?.is_admin; }
 
-  adminList(search) {
-    return this.rpc('admin_list_accounts', { p_search: String(search || '').trim().slice(0, 100), p_limit: 200 });
+  /** filter: all | active | expired | trial | trial_over | unlimited | stopped | paid | admins */
+  adminList(search, filter) {
+    return this.rpc('admin_list_accounts', {
+      p_search: String(search || '').trim().slice(0, 100), p_limit: 500, p_filter: String(filter || 'all'),
+    });
+  }
+
+  adminPayments() {
+    return this.rpc('admin_list_payments', { p_limit: 100 });
   }
 
   /** Gives a customer a new password (they forgot it and can't use their registered device). */
@@ -362,10 +383,15 @@ class Account {
     return r;
   }
 
-  async adminUpdate(email, action, days) {
-    const allowed = ['grant_days', 'unlimited_on', 'unlimited_off', 'stop', 'resume', 'release_devices'];
+  /** amount + unit (days | weeks | months | years) are used by 'grant' (promo / approval time). */
+  async adminUpdate(email, action, amount, unit) {
+    const allowed = ['grant', 'grant_days', 'end_premium', 'unlimited_on', 'unlimited_off', 'stop', 'resume', 'release_devices'];
     if (!allowed.includes(action)) throw new AccountError('Unknown action.', 'bad_action');
-    const r = await this.rpc('admin_update_account', { p_email: email, p_action: action, p_days: Number(days) || 30 });
+    const units = ['days', 'weeks', 'months', 'years'];
+    const r = await this.rpc('admin_update_account', {
+      p_email: email, p_action: action, p_days: Math.round(Number(amount)) || 30,
+      p_unit: units.includes(unit) ? unit : 'days',
+    });
     if (!r.ok) throw new AccountError(r.message || 'Could not update that account.', r.error || 'admin');
     return r;
   }

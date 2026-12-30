@@ -271,7 +271,9 @@ class MainActivity : AppCompatActivity() {
                 if (awaitingPayment) checkPayment()
                 else if (isExpired(Account.status) && !expiredPromptShown) {
                     expiredPromptShown = true          // once per app start, not every time it comes back
-                    showPaywall(limitReached = true)
+                    // Paid, but left before Premium showed (or Flutterwave's notice was lost): check once first.
+                    if (Account.verifyPayments() > 0) { Account.refresh(); renderAccount() }
+                    if (isExpired(Account.status)) showPaywall(limitReached = true)
                 }
                 startAutoRefresh()
             } catch (e: AccountException) {
@@ -422,7 +424,9 @@ class MainActivity : AppCompatActivity() {
 
     /** After returning from the browser: payments can take a minute, so check a few times. */
     private suspend fun checkPayment() {
-        repeat(12) {
+        repeat(12) { i ->
+            // Every 20 s (and straight away) also ask Flutterwave directly, in case its notice is slow or lost.
+            if (i % 4 == 0) Account.verifyPayments()
             val s = runCatching { Account.refresh() }.getOrNull()
             renderAccount()
             if (s != null && s.subscribed && s.subExpiresAt != expiryBeforePayment) {

@@ -23,8 +23,10 @@ contextBridge.exposeInMainWorld('api', {
   signOut: () => ipcRenderer.invoke('account-sign-out'),
   refreshAccount: () => ipcRenderer.invoke('account-refresh'),
   subscribe: () => ipcRenderer.invoke('account-subscribe'),
-  adminList: (search) => ipcRenderer.invoke('admin-list', search),
-  adminUpdate: (email, action, days) => ipcRenderer.invoke('admin-update', email, action, days),
+  checkPayment: () => ipcRenderer.invoke('account-check-payment'),
+  adminList: (search, filter) => ipcRenderer.invoke('admin-list', search, filter),
+  adminPayments: () => ipcRenderer.invoke('admin-payments'),
+  adminUpdate: (email, action, amount, unit) => ipcRenderer.invoke('admin-update', email, action, amount, unit),
   adminSetPassword: (email, password) => ipcRenderer.invoke('admin-set-password', email, password),
 
   onProgress: (cb) => ipcRenderer.on('dl-progress', (_e, d) => cb(d)),

@@ -2,7 +2,7 @@
 // Price depends on the user's country: ₦1,499 in Nigeria, US$1.07 elsewhere (see public.prices).
 // The app opens the link in the browser; Flutterwave then calls flutterwave-webhook.
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { adminClient, currencyFor, env, FLW_API, json, priceFor, publishableKey } from '../_shared/flutterwave.ts';
+import { adminClient, currencyFor, env, FLW_API, json, priceFor, publishableKey, testMode } from '../_shared/flutterwave.ts';
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -48,10 +48,23 @@ Deno.serve(async (req) => {
     return json({ error: 'not_needed', message: 'This account already has unlimited downloads. No payment needed.' }, 409);
   }
 
+  // At most 5 checkouts per 10 minutes per account (stops scripts flooding Flutterwave and the database).
+  const { data: recent } = await admin.from('payments').select('tx_ref').eq('user_id', user.id)
+    .gte('created_at', new Date(Date.now() - 10 * 60_000).toISOString()).limit(5);
+  if ((recent?.length ?? 0) >= 5) {
+    return json({ error: 'too_many', message: 'Too many payment attempts. Please wait 10 minutes and try again.' }, 429);
+  }
+
+  // The price and currency are decided here on the server; nothing the app sends can change them.
   const txRef = `SC-${crypto.randomUUID()}`;
-  const { error: insertError } = await admin.from('payments').insert({
-    tx_ref: txRef, user_id: user.id, amount, currency,
+  const live = !testMode();
+  let { error: insertError } = await admin.from('payments').insert({
+    tx_ref: txRef, user_id: user.id, amount, currency, live,
   });
+  // Database not updated yet (no "live" column): record the checkout without it rather than fail.
+  if (insertError && /live/.test(insertError.message)) {
+    ({ error: insertError } = await admin.from('payments').insert({ tx_ref: txRef, user_id: user.id, amount, currency }));
+  }
   if (insertError) return json({ error: 'db_error', detail: insertError.message }, 500);
 
   const res = await fetch(`${FLW_API}/payments`, {
@@ -76,5 +89,5 @@ Deno.serve(async (req) => {
   if (!res.ok || flw?.status !== 'success' || !flw?.data?.link) {
     return json({ error: 'payment_init_failed', detail: flw?.message ?? `HTTP ${res.status}` }, 502);
   }
-  return json({ link: flw.data.link, tx_ref: txRef, currency, amount });
+  return json({ link: flw.data.link, tx_ref: txRef, currency, amount, mode: live ? 'live' : 'test' });
 });

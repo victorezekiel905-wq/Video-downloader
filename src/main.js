@@ -271,15 +271,37 @@ function registerIpc() {
     return {};
   }));
 
-  // Admin panel. The server checks the admin list itself; this is only a convenience gate.
-  ipcMain.handle('admin-list', wrap(async (_e, search) => {
-    if (!account.isAdmin) throw new Error('Admins only.');
-    const r = await account.adminList(search);
-    return { totals: r.totals, accounts: r.accounts, serverTime: r.server_time };
+  // "I have paid": ask the server to check with Flutterwave directly, then refresh the plan.
+  ipcMain.handle('account-check-payment', wrap(async () => {
+    let checked = null;
+    try { checked = await account.checkPayments(); } catch {}
+    await account.refreshStatus();
+    return { applied: checked?.applied || 0 };
   }));
-  ipcMain.handle('admin-update', wrap(async (_e, email, action, days) => {
+
+  // Admin dashboard. The server checks the admin list itself; this is only a convenience gate.
+  // A 404 means the database hasn't had the dashboard update yet.
+  const needsUpdate = (e) => {
+    if (e?.status === 404) throw new Error('The dashboard needs the database update first: run "Swift Cipher - admin dashboard update.sql" in the Supabase SQL Editor.');
+    throw e;
+  };
+  ipcMain.handle('admin-list', wrap(async (_e, search, filter) => {
     if (!account.isAdmin) throw new Error('Admins only.');
-    const r = await account.adminUpdate(email, action, days);
+    const r = await account.adminList(search, filter).catch(needsUpdate);
+    return { totals: r.totals, revenue: r.revenue || {}, accounts: r.accounts, serverTime: r.server_time };
+  }));
+  ipcMain.handle('admin-payments', wrap(async () => {
+    if (!account.isAdmin) throw new Error('Admins only.');
+    const [r, check] = await Promise.all([
+      account.adminPayments().catch(needsUpdate),
+      account.checkPayments().catch(() => null),
+    ]);
+    return { payments: r.payments || [], lastWebhook: r.last_webhook || null, events: r.events || [],
+      health: check?.health || null, functionMissing: !!check?.missing };
+  }));
+  ipcMain.handle('admin-update', wrap(async (_e, email, action, amount, unit) => {
+    if (!account.isAdmin) throw new Error('Admins only.');
+    const r = await account.adminUpdate(email, action, amount, unit).catch(needsUpdate);
     // Acting on your own account changes what this app shows too.
     if (r.email === account.status?.email) await account.refreshStatus();
     return { target: r };

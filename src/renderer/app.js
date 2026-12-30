@@ -555,9 +555,11 @@ function closePaywall() {
   clearInterval(payPoll); payPoll = null;
 }
 
-async function checkPayment(manual) {
+// manual ("I have paid") or askFlutterwave: the server also asks Flutterwave directly about this
+// account's checkouts, in case Flutterwave's payment notice is slow or never arrives.
+async function checkPayment(manual, askFlutterwave) {
   const before = accountState && accountState.status && accountState.status.sub_expires_at;
-  const r = await window.api.refreshAccount();
+  const r = manual || askFlutterwave ? await window.api.checkPayment() : await window.api.refreshAccount();
   if (!r.ok) { if (manual) acct.payError.textContent = r.error; return; }
   renderAccount(r.account);
   const s = r.account.status;
@@ -576,80 +578,220 @@ acct.payBtn.addEventListener('click', async () => {
   acct.payWaiting.classList.remove('hidden');
   clearInterval(payPoll);
   const started = Date.now();
+  let ticks = 0;
   payPoll = setInterval(() => {
     if (Date.now() - started > 20 * 60 * 1000) { clearInterval(payPoll); acct.payBtn.disabled = false; return; }
-    checkPayment(false);
+    checkPayment(false, ++ticks % 6 === 0);          // every 30 s, ask Flutterwave directly too
   }, 5000);
 });
 $('payCheckBtn').addEventListener('click', () => checkPayment(true));
 $('payClose').addEventListener('click', closePaywall);
 acct.topSub.addEventListener('click', () => openPaywall(false));
 
-// ---------- admin panel ----------
+// ---------- admin dashboard ----------
 
-const admin = { modal: $('adminModal'), rows: $('adminRows'), search: $('adminSearch'), days: $('adminDays'),
-  totals: $('adminTotals'), error: $('adminError') };
+const admin = { modal: $('adminModal'), rows: $('adminRows'), search: $('adminSearch'), amount: $('adminAmount'),
+  unit: $('adminUnit'), totals: $('adminTotals'), stats: $('adminStats'), money: $('adminMoney'), error: $('adminError'),
+  payRows: $('admPayRows'), health: $('admHealth'), payError: $('admPayError') };
 let adminSearchTimer = null;
+let adminFilter = 'all';
+let adminTab = 'accounts';
+let adminLoadSeq = 0;
+const FREE_LIMIT = 7;
+const UNIT_MAX = { days: 3650, weeks: 520, months: 120, years: 10 };
 
-function adminStatus(a) {
-  if (a.is_admin) return ['Admin', 'admin'];
-  if (a.suspended) return ['Stopped', 'off'];
-  if (a.unlimited) return ['Unlimited', 'on'];
-  if (a.premium) return [`Premium to ${fmtDate(a.sub_expires_at)}`, 'on'];
-  if (a.sub_expires_at) return [`Ended ${fmtDate(a.sub_expires_at)}`, ''];
-  return ['Free', ''];
+// What each account is right now (the server sends it; older databases don't, so work it out here too).
+function adminState(a) {
+  if (a.state) return a.state;
+  if (a.is_admin) return 'admin';
+  if (a.suspended) return 'stopped';
+  if (a.unlimited) return 'unlimited';
+  if (a.premium) return 'active';
+  if (a.sub_expires_at) return 'expired';
+  return a.free_used >= FREE_LIMIT ? 'trial_over' : 'trial';
+}
+const STATE_TAG = {
+  admin: ['Admin', 'admin'], stopped: ['Stopped', 'off'], unlimited: ['Unlimited', 'on'], active: ['Premium', 'on'],
+  expired: ['Expired', 'warn'], trial_over: ['Trial used up', 'warn'], trial: ['Free trial', ''],
+};
+const FILTERS = [
+  ['all', 'All accounts', 'accounts'], ['active', 'Active Premium', 'active'], ['expired', 'Expired', 'expired'],
+  ['paid', 'Paying customers', 'paid'], ['trial', 'Free trial', 'trial'], ['trial_over', 'Trial used up', 'trial_over'],
+  ['unlimited', 'Unlimited', 'unlimited'], ['stopped', 'Stopped', 'stopped'],
+];
+
+function fmtDateTime(iso) {
+  return new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+function fmtAgo(iso) {
+  if (!iso) return 'never';
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 30 * 86400) return `${Math.round(s / 86400)} days ago`;
+  return fmtDate(iso);
+}
+function fmtMoney(currency, amount) {
+  const n = Number(amount) || 0;
+  return currency === 'NGN' ? `₦${n.toLocaleString('en-NG', { maximumFractionDigits: 0 })}`
+    : currency === 'USD' ? `$${n.toFixed(2)}` : `${n} ${currency}`;
+}
+function platformsLabel(p) {
+  return String(p || '').split(',').filter(Boolean).map((x) => (x === 'android' ? 'Android' : x === 'windows' ? 'Windows' : x)).join(', ');
+}
+function promoText() {
+  const n = Math.round(Number(admin.amount.value));
+  const unit = admin.unit.value;
+  return `${n} ${n === 1 ? unit.replace(/s$/, '') : unit}`;
+}
+
+function renderStats(t, revenue) {
+  admin.stats.replaceChildren();
+  for (const [key, label, field] of FILTERS) {
+    const b = el('button', `stat${adminFilter === key ? ' active' : ''}`);
+    b.type = 'button'; b.dataset.filter = key;
+    b.append(el('b', '', String(t[field] ?? 0)), el('span', '', label));
+    admin.stats.append(b);
+  }
+  admin.totals.textContent = `${t.accounts || 0} accounts · ${t.active || 0} with active Premium · ${t.expired || 0} expired · ` +
+    `${t.trial || 0} on the free trial · ${t.seen_7d ?? 0} used the app in the last 7 days`;
+  admin.money.replaceChildren();
+  const cur = Object.keys(revenue || {});
+  if (!cur.length) { admin.money.textContent = 'Money received (Live payments): none yet.'; return; }
+  admin.money.append('Money received (Live payments): ');
+  cur.forEach((c, i) => {
+    const v = revenue[c];
+    if (i) admin.money.append(' · ');
+    admin.money.append(el('strong', '', fmtMoney(c, v.last_30_days)), ` in the last 30 days, `,
+      el('strong', '', fmtMoney(c, v.all_time)), ` in total (${v.payments} payment${v.payments === 1 ? '' : 's'})`);
+  });
 }
 
 async function loadAdmin() {
+  const seq = ++adminLoadSeq;
   admin.error.textContent = '';
-  const r = await window.api.adminList(admin.search.value);
+  const r = await window.api.adminList(admin.search.value, adminFilter);
+  if (seq !== adminLoadSeq) return;                 // a newer search / filter is already loading
   if (!r.ok) { admin.error.textContent = r.error; return; }
-  const t = r.totals || {};
-  admin.totals.textContent =
-    `${t.accounts || 0} accounts · ${t.premium || 0} with Premium · ${t.unlimited || 0} unlimited · ${t.stopped || 0} stopped`;
+  renderStats(r.totals || {}, r.revenue);
   admin.rows.replaceChildren();
   if (!r.accounts.length) {
-    const tr = el('tr'); const td = el('td', 'empty-row', 'No accounts found.'); td.colSpan = 5; tr.append(td);
+    const tr = el('tr'); const td = el('td', 'empty-row', 'No accounts here.'); td.colSpan = 8; tr.append(td);
     admin.rows.append(tr); return;
   }
   for (const a of r.accounts) {
-    const tr = el('tr');
-    const email = el('td', 'email', a.email); email.title = a.email;
-    const [label, cls] = adminStatus(a);
+    const state = adminState(a);
+    const tr = el('tr'); tr.dataset.email = a.email; tr.dataset.state = state;
+    const email = el('td', 'email', a.email); email.title = `${a.email}\nJoined ${fmtDate(a.created_at)}`;
+    const [label, cls] = STATE_TAG[state] || [state, ''];
     const st = el('td'); st.append(el('span', `tag ${cls}`, label));
+    const until = el('td', 'small', state === 'active' ? fmtDate(a.sub_expires_at)
+      : state === 'expired' ? `ended ${fmtDate(a.sub_expires_at)}`
+      : (state === 'stopped' && a.sub_expires_at) ? `paused (${fmtDate(a.sub_expires_at)})`
+      : state === 'unlimited' || state === 'admin' ? 'no end date' : '—');
+    const dev = el('td', 'small', `${a.devices}${a.platforms ? ` (${platformsLabel(a.platforms)})` : ''}`);
+    const paid = el('td', 'small', String(a.paid_count ?? 0));
+    if (a.last_paid_at) paid.title = `Last paid ${fmtDateTime(a.last_paid_at)}`;
+    const seen = el('td', 'small', fmtAgo(a.last_seen));
     const acts = el('div', 'acts');
     const action = (text, act, extraCls) => {
       const b = el('button', `ghost ${extraCls || ''}`, text);
-      b.dataset.email = a.email; b.dataset.action = act;
+      b.dataset.email = a.email; b.dataset.action = act; b.dataset.state = state;
       acts.append(b);
     };
-    if (!a.is_admin) {
-      action('Give days', 'grant_days');
+    if (state !== 'admin') {
+      action('Give time', 'grant');
+      if (state === 'active' || (state === 'stopped' && a.sub_expires_at && new Date(a.sub_expires_at) > new Date())) action('End Premium', 'end_premium', 'danger');
       action(a.unlimited ? 'Unlimited off' : 'Unlimited on', a.unlimited ? 'unlimited_off' : 'unlimited_on');
       action(a.suspended ? 'Continue' : 'Stop', a.suspended ? 'resume' : 'stop', a.suspended ? '' : 'danger');
       if (a.devices > 0) action('Free devices', 'release_devices');
       action('Set password', 'set_password');
     }
     const actTd = el('td'); actTd.append(acts);
-    tr.append(email, st, el('td', '', String(a.free_used)), el('td', '', String(a.devices)), actTd);
+    tr.append(email, st, until, el('td', 'small', `${a.free_used}/${FREE_LIMIT}`), dev, paid, seen, actTd);
     admin.rows.append(tr);
   }
 }
 
+async function loadPayments() {
+  admin.payError.textContent = '';
+  admin.health.replaceChildren(el('span', '', 'Checking payment setup…'));
+  const r = await window.api.adminPayments();
+  if (!r.ok) { admin.payError.textContent = r.error; admin.health.replaceChildren(); return; }
+  const h = r.health;
+  const parts = [];
+  if (r.functionMissing) parts.push(['bad', 'Payment check is not uploaded yet: run "Swift Cipher - upload payment functions.cmd".']);
+  else if (!h) parts.push(['bad', 'Could not check the payment setup.']);
+  else {
+    parts.push(h.mode === 'live' ? ['ok', 'Flutterwave: LIVE mode (real money)']
+      : h.mode === 'test' ? ['warn', 'Flutterwave: TEST mode (test cards only, no real money). Switch to Live keys before customers pay.']
+      : ['bad', 'Flutterwave secret key is missing in Supabase.']);
+    parts.push(h.key_ok ? ['ok', 'Secret key accepted by Flutterwave'] : ['bad', 'Flutterwave did not accept the secret key']);
+    parts.push(h.webhook_secret_set ? ['ok', 'Webhook secret hash set'] : ['bad', 'Webhook secret hash (FLW_SECRET_HASH) is not set']);
+  }
+  const w = r.lastWebhook;
+  parts.push(w ? ['', `Last payment notice from Flutterwave: ${fmtDateTime(w.at)} (${w.result})`]
+    : ['', 'No payment notice from Flutterwave received yet.']);
+  admin.health.replaceChildren(...parts.map(([c, t]) => el('span', c, t)));
+
+  admin.payRows.replaceChildren();
+  if (!r.payments.length) {
+    const tr = el('tr'); const td = el('td', 'empty-row', 'No payments yet.'); td.colSpan = 6; tr.append(td);
+    admin.payRows.append(tr); return;
+  }
+  for (const p of r.payments) {
+    const tr = el('tr'); tr.dataset.ref = p.tx_ref;
+    const st = el('td'); st.append(el('span', `tag ${p.status === 'paid' ? 'on' : ''}`, p.status === 'paid' ? 'Paid' : 'Waiting'));
+    tr.append(el('td', 'small', fmtDateTime(p.created_at)), el('td', 'email', p.email || '—'),
+      el('td', 'small', fmtMoney(p.currency, p.amount)), st,
+      el('td', 'small', p.paid_at ? fmtDateTime(p.paid_at) : '—'),
+      el('td', 'small', p.live === false ? 'Test' : p.live === true ? 'Live' : '—'));
+    admin.payRows.append(tr);
+  }
+}
+
+function setAdminTab(tab) {
+  adminTab = tab;
+  $('admTabAccounts').classList.toggle('active', tab === 'accounts');
+  $('admTabPayments').classList.toggle('active', tab === 'payments');
+  $('admTabAccounts').setAttribute('aria-selected', String(tab === 'accounts'));
+  $('admTabPayments').setAttribute('aria-selected', String(tab === 'payments'));
+  $('admAccountsView').classList.toggle('hidden', tab !== 'accounts');
+  $('admPaymentsView').classList.toggle('hidden', tab !== 'payments');
+  if (tab === 'payments') loadPayments(); else loadAdmin();
+}
+
+admin.stats.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-filter]');
+  if (!b) return;
+  adminFilter = b.dataset.filter;
+  if (adminTab !== 'accounts') setAdminTab('accounts'); else loadAdmin();
+});
+$('admTabAccounts').addEventListener('click', () => setAdminTab('accounts'));
+$('admTabPayments').addEventListener('click', () => setAdminTab('payments'));
+admin.unit.addEventListener('change', () => { admin.amount.max = String(UNIT_MAX[admin.unit.value]); });
+
 admin.rows.addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-action]');
   if (!b) return;
-  const { email, action } = b.dataset;
-  const days = Math.round(Number(admin.days.value));
+  const { email, action, state } = b.dataset;
+  const amount = Math.round(Number(admin.amount.value));
+  const unit = admin.unit.value;
   const words = {
-    grant_days: `Give ${email} ${days} day(s) of Premium?`,
+    grant: `Approve ${email} with ${promoText()} of Premium?` +
+      (state === 'active' ? ' It is added on top of the time they have left.' : '') +
+      (state === 'stopped' ? ' This also lifts the Stop on their account.' : ''),
+    end_premium: `End the Premium time of ${email} now? They go back to the payment window (their free downloads are not given back).`,
     unlimited_on: `Give ${email} unlimited downloads with no end date?`,
     unlimited_off: `Turn off unlimited downloads for ${email}?`,
-    stop: `Stop Premium for ${email} now? Their remaining days are kept until you continue it.`,
+    stop: `Stop Premium for ${email} now? Their remaining time is kept until you continue it.`,
     resume: `Continue Premium for ${email}?`,
     release_devices: `Free all devices of ${email}? Use this only to move a customer to a new computer or phone. A freed device can be registered to another email (with new free downloads).`,
   };
-  if (action === 'grant_days' && !(days >= 1 && days <= 3650)) { admin.error.textContent = 'Days must be between 1 and 3650.'; return; }
+  if (action === 'grant' && !(amount >= 1 && amount <= UNIT_MAX[unit])) {
+    admin.error.textContent = `Choose between 1 and ${UNIT_MAX[unit]} ${unit}.`; return;
+  }
   if (action === 'set_password') {
     const pw = $('adminPassword').value;
     if (pw.length < 6) { admin.error.textContent = 'Type the new password (at least 6 characters) in "New password" first.'; return; }
@@ -665,14 +807,15 @@ admin.rows.addEventListener('click', async (e) => {
   }
   if (!confirm(words[action])) return;
   b.disabled = true;
-  const r = await window.api.adminUpdate(email, action, days);
+  const r = await window.api.adminUpdate(email, action, amount, unit);
   if (!r.ok) { admin.error.textContent = r.error; b.disabled = false; return; }
   renderAccount(r.account);
-  toast(`Updated ${email}.`);
+  const t = r.target || {};
+  toast(action === 'grant' && t.sub_expires_at ? `${email}: Premium until ${fmtDate(t.sub_expires_at)}.` : `Updated ${email}.`);
   loadAdmin();
 });
 
-$('adminBtn').addEventListener('click', () => { admin.modal.classList.remove('hidden'); loadAdmin(); });
+$('adminBtn').addEventListener('click', () => { admin.modal.classList.remove('hidden'); setAdminTab(adminTab); });
 $('adminClose').addEventListener('click', () => admin.modal.classList.add('hidden'));
 $('adminReload').addEventListener('click', loadAdmin);
 admin.search.addEventListener('input', () => { clearTimeout(adminSearchTimer); adminSearchTimer = setTimeout(loadAdmin, 300); });
@@ -692,7 +835,16 @@ async function initAccount() {
     else showSignIn('', 'up');
   }
   else if (!r.ok) toast(r.error);
-  else if (isExpired(r.account.status)) openPaywall(true);   // opened the app after Premium ended
+  else {
+    // Paid, but closed the app before Premium showed (or Flutterwave's notice was lost): check once now.
+    let s = r.account.status;
+    if (s && !s.subscribed && !s.suspended && !s.is_admin && (s.free_left === 0 || s.sub_expires_at)) {
+      const c = await window.api.checkPayment();
+      if (c.ok) { renderAccount(c.account); s = c.account.status; }
+      if (c.ok && c.applied && s && s.subscribed) { toast(`Payment received. Premium is active until ${fmtDate(s.sub_expires_at)}.`); return; }
+    }
+    if (isExpired(s)) openPaywall(true);                      // opened the app after Premium ended
+  }
 }
 
 // Had Premium before, it has run out, and nothing else gives them downloads.

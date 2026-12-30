@@ -140,24 +140,53 @@
   <div id="adminModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
     <div class="modal-card admin-card">
       <button class="modal-close" id="adminClose" aria-label="Close">×</button>
-      <h2 id="adminTitle">Admin: accounts</h2>
+      <h2 id="adminTitle">Admin dashboard</h2>
       <p class="muted" id="adminTotals"></p>
-      <div class="admin-tools">
-        <input id="adminSearch" type="search" placeholder="Search by email…" spellcheck="false">
-        <label class="admin-days">Days to give <input id="adminDays" type="number" min="1" max="3650" value="30"></label>
-        <label class="admin-days">New password <input id="adminPassword" type="text" placeholder="for Set password" autocomplete="off" spellcheck="false"></label>
-        <button class="ghost small" id="adminReload">Refresh</button>
+      <div class="admin-stats" id="adminStats" role="group" aria-label="Show accounts"></div>
+      <p class="admin-money" id="adminMoney"></p>
+      <div class="tabs admin-tabs" role="tablist">
+        <button type="button" class="tab active" id="admTabAccounts" role="tab" aria-selected="true">Accounts</button>
+        <button type="button" class="tab" id="admTabPayments" role="tab" aria-selected="false">Payments</button>
       </div>
-      <p id="adminError" class="form-error" role="alert"></p>
-      <div class="admin-list-wrap">
-        <table class="admin-table">
-          <thead><tr><th>Email</th><th>Status</th><th>Free used</th><th>Devices</th><th>Actions</th></tr></thead>
-          <tbody id="adminRows"></tbody>
-        </table>
+      <div id="admAccountsView" class="admin-view">
+        <div class="admin-tools">
+          <input id="adminSearch" type="search" placeholder="Search by email…" spellcheck="false">
+          <label class="admin-days">Time to give
+            <input id="adminAmount" type="number" min="1" max="3650" value="1">
+            <select id="adminUnit">
+              <option value="days">days</option>
+              <option value="weeks">weeks</option>
+              <option value="months" selected>months</option>
+              <option value="years">years</option>
+            </select>
+          </label>
+          <label class="admin-days">New password <input id="adminPassword" type="text" placeholder="for Set password" autocomplete="off" spellcheck="false"></label>
+          <button class="ghost small" id="adminReload">Refresh</button>
+        </div>
+        <p id="adminError" class="form-error" role="alert"></p>
+        <div class="admin-list-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Email</th><th>Status</th><th>Premium until</th><th>Free used</th><th>Devices</th><th>Paid</th><th>Last seen</th><th>Actions</th></tr></thead>
+            <tbody id="adminRows"></tbody>
+          </table>
+        </div>
+        <p class="fine">Give time: approves the account with Premium for the time chosen above (promo), added on top of any time left; it also lifts a Stop.
+          End Premium: ends their Premium time now. Unlimited: free downloads with no end date. Stop: pauses Premium/Unlimited at once (time left is kept).
+          Continue: turns it back on. Free devices: lets a customer move to a new computer or phone (max 3 devices per account).
+          Set password: gives a customer who forgot their password the new password typed above; tell it to them.</p>
       </div>
-      <p class="fine">Give days: adds Premium time. Unlimited: free downloads with no end date. Stop: pauses Premium/Unlimited at once
-        (remaining days are kept). Continue: turns it back on. Free devices: lets a customer move to a new computer or phone (max 3 devices per account).
-        Set password: gives a customer who forgot their password the new password typed above; tell it to them.</p>
+      <div id="admPaymentsView" class="admin-view hidden">
+        <div id="admHealth" class="admin-health"></div>
+        <p id="admPayError" class="form-error" role="alert"></p>
+        <div class="admin-list-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Started</th><th>Email</th><th>Amount</th><th>Status</th><th>Paid at</th><th>Mode</th></tr></thead>
+            <tbody id="admPayRows"></tbody>
+          </table>
+        </div>
+        <p class="fine">Every payment is confirmed with Flutterwave itself before Premium is turned on: paid in full, in the right currency, and only once.
+          "Waiting" means a checkout was opened but not paid (yet). Test-mode payments are not real money and are not counted as money received.</p>
+      </div>
     </div>
   </div>
 

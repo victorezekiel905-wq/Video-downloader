@@ -34,7 +34,8 @@ You need two free accounts: **Supabase** (the database and server) and **Flutter
    - It creates the tables, the rules (7 free downloads, device lock, Premium, refunds), the payment check, your super-admin account and the keep-awake function.
    - It is safe to run again later. It never resets accounts, payments or prices you've changed.
    - If the SQL Editor warns that the query contains destructive operations, that's expected: the file removes old versions of its own functions before re-creating them. Confirm to run it.
-   - (The same SQL is also in `backend/supabase/migrations/`, split into 6 files. You don't need to run those as well.)
+   - (The same SQL is also in `backend/supabase/migrations/`, split into 7 files. You don't need to run those as well.)
+   - **Already ran an older copy?** Run **`Swift Cipher - admin dashboard update.sql`** once instead. It adds the admin dashboard and payment tracking without touching anything else.
 3. **Let new accounts open straight away.** Go to **Authentication → Sign In / Providers**:
    - **Allow new users to sign up:** ON.
    - **Confirm email:** OFF. This is the important one. With it on, new accounts would wait for an email that never comes.
@@ -100,13 +101,23 @@ npx supabase link --project-ref vlckvulhmkaxctjtjgbh
 npx supabase secrets set FLW_SECRET_KEY=FLWSECK_TEST-xxxxxxxx FLW_SECRET_HASH=your-secret-hash
 
 npx supabase functions deploy create-payment --no-verify-jwt
+npx supabase functions deploy check-payment --no-verify-jwt
 npx supabase functions deploy flutterwave-webhook --no-verify-jwt
 npx supabase functions deploy payment-return --no-verify-jwt
 ```
 
 Notes:
 - Supabase provides the project URL and keys to the functions automatically. The functions work with both the new keys (publishable/secret) and the legacy ones (anon/service_role).
-- `--no-verify-jwt` is correct for all three. `create-payment` checks the user's sign-in itself and refuses anyone not signed in, so Supabase's gateway check isn't needed. Leaving it off means the functions work the same with the new and the old key types.
+- `--no-verify-jwt` is correct for all four. `create-payment` and `check-payment` check the user's sign-in themselves and refuse anyone not signed in, so Supabase's gateway check isn't needed. Leaving it off means the functions work the same with the new and the old key types.
+- `check-payment` is the app's **I have paid** button: it asks Flutterwave directly about the user's own recent checkouts, in case Flutterwave's webhook notice is slow or lost, and applies the same checks as the webhook.
+
+**How a payment is protected:**
+- The price and currency are set on the server (`prices` table); nothing the app sends can change them.
+- Premium is only turned on after Flutterwave itself, asked with the secret key, says the transaction succeeded, and only if it is one of our checkouts (`SC-…`), paid in full, in the currency the checkout was created in. Each payment counts once.
+- Webhook notices must carry the exact secret hash (compared in constant time), and even then are only a hint: the transaction is always re-checked with Flutterwave.
+- Test-mode and Live-mode payments are kept apart by Flutterwave. A test-card payment can't open Premium once you use Live keys. Payments record which mode they were made in, and "money received" counts Live payments only.
+- At most 5 checkouts per account per 10 minutes. Stopped and unlimited accounts can't pay.
+- The apps can't read or write any table. Crediting a payment (`apply_payment`) can only be done by the payment functions.
 
 ---
 
@@ -116,8 +127,9 @@ Notes:
 2. On the 8th download the subscribe window opens. Click **Subscribe for ₦1,499**. If your Windows region isn't Nigeria, it shows **$1.07** instead.
 3. Pay on the Flutterwave page with one of the **test cards** from Flutterwave's docs
    (<https://developer.flutterwave.com/docs/test-cards>).
-4. Return to Swift Cipher. Within a few seconds it should show **Premium · until …** (30 days from today).
-5. To check from the server side, open Supabase **Table Editor → payments**. The payment should show `status = paid`.
+4. Return to Swift Cipher. Within a few seconds it should show **Premium · until …** (30 days from today). If it doesn't, click **I have paid**: the app then asks Flutterwave directly.
+5. To check from the server side, sign in as admin and open **Admin → Payments**. The payment should show **Paid** and **Test**. (Or open Supabase **Table Editor → payments**: `status = paid`, `live = false`.)
+6. Test payments never count in **Money received**, and once you switch to Live keys they can no longer open Premium.
 
 ---
 
@@ -131,10 +143,16 @@ Notes:
 
 ## Admin (you)
 
-- **Who is admin:** the emails in the `admins` table. Your admin email is added by your private all-in-one setup SQL (it is deliberately not stored in this repository).
+- **Who is admin:** the emails in the `admins` table. Your admin email is added by your private all-in-one setup SQL (it is deliberately not stored in this repository). The admin is also tied to that email's own login (`admins.user_id`): if that login were ever deleted, a new sign-up with the same email would **not** be admin until you tie it again in the SQL Editor.
 - **What admins get:** sign in with that email in the Windows app and you get unlimited downloads without paying, and an **Admin** button at the top.
-- **Admin panel:** lists every account. You can search by email and use these buttons:
-  - **Give days:** adds Premium time (set the number of days first). Use it to approve an account for Premium.
+- **Admin dashboard** (the **Admin** button):
+  - Counts you can click to list those accounts: **All accounts, Active Premium, Expired, Paying customers, Free trial, Trial used up** (must pay now), **Unlimited, Stopped**.
+  - **Money received** (Live payments only): last 30 days and in total.
+  - Each account shows its status, Premium end date, free downloads used, devices (Windows/Android), payments and when it was last used.
+  - **Payments** tab: every checkout (Waiting/Paid, Test/Live), and whether payments are set up right: Live or Test mode, secret key accepted, webhook secret set, and the last notice received from Flutterwave.
+- **Buttons on each account:**
+  - **Give time:** approves the account with Premium for the time chosen in **Time to give** (days, weeks, months or years, e.g. a promo of 2 weeks or 1 year). It is added on top of any time left, and lifts a Stop.
+  - **End Premium:** ends their Premium time now.
   - **Unlimited on / off:** free downloads with no end date (lets someone run by default).
   - **Stop:** turns their Premium off at once. Remaining days are kept, and they can't pay while stopped.
   - **Continue:** turns it back on.
@@ -149,6 +167,7 @@ Notes:
 - **On every download:** the server checks the subscription, to the second.
 - **When Premium runs out:** the next download is blocked, and the app's label switches to "Premium ended" by itself.
 - **When the person pays:** Flutterwave notifies the server, 30 days are added, and it works immediately. The app picks it up within seconds while the payment window is open, otherwise within 5 minutes or when the window is reopened.
+- **If Flutterwave's notice is slow or lost:** while the payment window is open, the app asks Flutterwave about the user's own checkout every 30 seconds (and at once on **I have paid**, and when the app starts with Premium ended), so a paid customer is never left locked out.
 
 ## Useful admin tasks (Supabase SQL Editor)
 
