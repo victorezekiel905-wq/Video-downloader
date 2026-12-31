@@ -35,3 +35,6 @@ Thumbs.db
 # owner-only preview builds (bound to one computer)
 src/owner-preview.json
 dist-preview/
+
+# Supabase CLI working files (linked project, versions): local only
+backend/supabase/.temp/
