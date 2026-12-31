@@ -310,6 +310,9 @@ class MainActivity : AppCompatActivity() {
                 b.planText.text = when {
                     s.subExpiresAt != null && s.freeLeft == 0 -> "Premium ended ${formatDate(s.subExpiresAt)}"
                     s.deviceTrialUsed -> "No free downloads on this phone"
+                    s.trialHold == "virtual" -> "No free downloads on emulators or rooted phones"
+                    s.trialHold == "network" -> "Free downloads not ready yet"
+                    s.trialHold != null -> "Setting up free downloads…"
                     else -> "${s.freeLeft} of ${s.freeLimit} free downloads left"
                 }
                 b.subscribeBtn.text = if (s.subExpiresAt != null) "Renew" else "Go Premium"
@@ -403,6 +406,8 @@ class MainActivity : AppCompatActivity() {
             limitReached && s?.subExpiresAt != null -> "Your Premium ended on ${formatDate(s.subExpiresAt)}. Renew to keep downloading."
             limitReached && s?.deviceTrialUsed == true ->
                 "The free downloads on this phone were already used by ${s.deviceOwner ?: "another account"}. Subscribe to download with this account."
+            // No free trial yet (emulator / rooted phone, or too many new accounts on this connection): the server's words.
+            limitReached && s?.trialHold != null && s.trialMessage != null -> s.trialMessage
             limitReached -> "You've used your ${Config.FREE_DOWNLOADS} free downloads. Subscribe to keep downloading."
             s?.subscribed == true -> "Premium is active until ${formatDate(s.subExpiresAt)}. Paying again adds 30 more days."
             else -> "Unlimited downloads for a month."

@@ -53,32 +53,86 @@ function primaryMac() {
   return list.length ? list[0].mac : null;
 }
 
-// The motherboard's SMBIOS UUID: burned into the hardware, so it survives reinstalling Windows,
-// changing the MAC address and wiping the registry.
-function hardwareUuid() {
+// One look at the hardware (one PowerShell, ~1.5 s): the motherboard's SMBIOS UUID, the serial numbers of
+// the system disk, BIOS and motherboard, and the maker/model names used to spot virtual machines.
+const HW_SCRIPT = `$ErrorActionPreference='SilentlyContinue'
+$cs=Get-CimInstance Win32_ComputerSystem; $p=Get-CimInstance Win32_ComputerSystemProduct
+$b=Get-CimInstance Win32_BIOS; $bb=Get-CimInstance Win32_BaseBoard
+$d=@(Get-CimInstance Win32_DiskDrive | Sort-Object Index | Select-Object -First 6)
+$v=@(Get-CimInstance Win32_VideoController)
+[pscustomobject]@{ uuid=[string]$p.UUID; vendor=[string]$p.Vendor; man=[string]$cs.Manufacturer; model=[string]$cs.Model
+  bios=(@($b.Manufacturer,$b.SMBIOSBIOSVersion,$b.Version) -join ' '); biosSerial=[string]$b.SerialNumber
+  board=(@($bb.Manufacturer,$bb.Product) -join ' '); boardSerial=[string]$bb.SerialNumber
+  disks=@($d | ForEach-Object { @{ m=[string]$_.Model; t=[string]$_.MediaType; i=[string]$_.InterfaceType; s=[string]$_.SerialNumber } })
+  video=@($v | ForEach-Object { [string]$_.Name }) } | ConvertTo-Json -Compress -Depth 4`;
+
+function hardwareInfo() {
   return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      '(Get-CimInstance -ClassName Win32_ComputerSystemProduct).UUID'],
-    { windowsHide: true, timeout: 15000 }, (err, out) => {
-      const u = String(out || '').trim().toUpperCase();
-      // Ignore placeholder values some cheap motherboards ship with.
-      const bogus = !/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(u)
-        || /^([0F-])+$/.test(u) || u === '03000200-0400-0500-0006-000700080009';
-      resolve(bogus ? null : u);
-    });
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(HW_SCRIPT, 'utf16le').toString('base64')],
+      { windowsHide: true, timeout: 20000 }, (err, out) => {
+        try { resolve(JSON.parse(String(out || '').trim()) || {}); } catch { resolve({}); }
+      });
   });
 }
 
+// The SMBIOS UUID: burned into the hardware, so it survives reinstalling Windows, changing the MAC
+// address and wiping the registry. Placeholder values some cheap motherboards ship with are ignored.
+function cleanUuid(v) {
+  const u = String(v || '').trim().toUpperCase();
+  const bogus = !/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(u)
+    || /^([0F-])+$/.test(u) || u === '03000200-0400-0500-0006-000700080009';
+  return bogus ? null : u;
+}
+
+// A serial number, or null for the placeholders makers leave in ("To be filled by O.E.M.", "Default string", ...),
+// which many different computers share.
+function cleanSerial(v) {
+  const s = String(v || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+  if (s.length < 5 || s.length > 100) return null;
+  if (/^[\s0fFxX._-]+$/.test(s)) return null;
+  if (/o\.?e\.?m|to be filled|default string|system serial|serial ?number|not (specified|applicable|available)|^none$|^n\/?a$|chassis|base ?board|invalid|^0123456789|^123456789|^1234567890|^abcdef/i.test(s)) return null;
+  return s.toUpperCase();
+}
+
+// Signs of a virtual machine (VMware, VirtualBox, Hyper-V, QEMU/KVM, Xen, Parallels, cloud PCs).
+// A real PC that merely HAS Hyper-V or VirtualBox installed is not one: only the computer's own
+// maker/model/BIOS/disk/graphics names and its main network card are looked at.
+const VM_NAMES = /vmware|virtualbox|\bvbox\b|qemu|\bkvm\b|\bxen\b|bochs|parallels|innotek|bhyve|virtual machine|hyper-v|amazon ec2|google compute engine|openstack|nutanix|virtio/i;
+const VM_MACS = ['00:05:69', '00:0C:29', '00:1C:14', '00:50:56', '08:00:27', '0A:00:27', '00:15:5D', '52:54:00', '00:1C:42', '00:16:3E', '00:03:FF'];
+
+function vmSigns(h, mac) {
+  const signs = [];
+  const look = [['maker', h.man], ['maker', h.vendor], ['model', h.model], ['bios', h.bios], ['board', h.board],
+    ...(h.video || []).map((v) => ['graphics', v]), ...(h.disks || []).map((d) => ['disk', d && d.m])];
+  for (const [what, v] of look) {
+    const m = VM_NAMES.exec(String(v || ''));
+    if (m && !signs.some((x) => x.startsWith(what))) signs.push(`${what}:${m[0].toLowerCase()}`);
+  }
+  if (mac && VM_MACS.includes(mac.slice(0, 8))) signs.push(`network card:${mac.slice(0, 8)}`);
+  return signs.slice(0, 6);
+}
+
 async function getDevice() {
-  const [guid, hw] = await Promise.all([machineGuid(), hardwareUuid()]);
+  const [guid, h] = await Promise.all([machineGuid(), hardwareInfo()]);
+  const hw = cleanUuid(h.uuid);
   const mac = primaryMac();
-  // The Windows machine ID is the anchor; the MAC address and the hardware ID are registered too,
-  // so the same computer is recognised if any one of them changes.
+  // The system disk: the first built-in disk (USB disks move between computers, so they don't count).
+  const disk = (h.disks || []).find((d) => d && !/usb/i.test(d.i || '') && /fixed/i.test(d.t || '') && cleanSerial(d.s));
+  const extra = [
+    disk && sha(`disk:${cleanSerial(disk.s)}`),
+    cleanSerial(h.biosSerial) && sha(`bios:${cleanSerial(h.biosSerial)}`),
+    cleanSerial(h.boardSerial) && sha(`board:${cleanSerial(h.boardSerial)}`),
+  ].filter(Boolean);
+  const signs = vmSigns(h, mac);
+  // The Windows machine ID is the anchor; the MAC address and the hardware IDs are registered too,
+  // so the same computer is recognised if some of them change (or are faked).
   const anchor = guid || hw || mac || os.hostname();
   return {
     id: sha(`win:${anchor}`),
     macHash: mac ? sha(`mac:${mac}`) : null,
     hwHash: hw ? sha(`hw:${hw}`) : null,
+    extra,
+    check: { virtual: signs.length > 0, signs, v: 1 },
     label: `${os.hostname()} (Windows)`,
   };
 }
@@ -221,7 +275,26 @@ class Account {
    * computer: it goes straight to the payment window.
    */
   ownerHint() {
-    return this.rpc('device_owner_hint', { p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash }, false);
+    const base = { p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash };
+    return this.rpcCompat('device_owner_hint', { ...base, p_extra: this.device.extra }, base, false);
+  }
+
+  /** Ties this computer to the account, with its extra hardware IDs and virtual-machine check. */
+  registerDevice() {
+    const d = this.device;
+    const base = { p_device_id: d.id, p_mac_hash: d.macHash, p_hw_hash: d.hwHash, p_platform: 'windows', p_label: d.label };
+    return this.rpcCompat('register_device', { ...base, p_extra: d.extra, p_check: d.check }, base);
+  }
+
+  /** Calls with the new arguments; a server without the 2026-12-31 update doesn't know them (404), so then without. */
+  async rpcCompat(fn, args, oldArgs, auth = true) {
+    if (!this._oldServer) {
+      try { return await this.rpc(fn, args, auth); } catch (e) {
+        if (!(e.status === 404 && /PGRST202|function/i.test(`${e.reason} ${e.message}`))) throw e;
+        this._oldServer = true;
+      }
+    }
+    return this.rpc(fn, oldArgs, auth);
   }
 
   /** New account: email + password. No email code: the person is signed in straight away. */
@@ -270,9 +343,7 @@ class Account {
   /** Keeps the sign-in and ties this computer to the account. */
   async finishSignIn(session) {
     this.saveSession(session);
-    const r = await this.rpc('register_device', {
-      p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash, p_platform: 'windows', p_label: this.device.label,
-    });
+    const r = await this.registerDevice();
     if (!r.ok) {
       await this.signOut();
       if (r.error === 'too_many_devices') throw new AccountError(r.message, 'too_many_devices');
@@ -287,9 +358,7 @@ class Account {
     const r = await this.rpc('get_status', { p_device_id: this.device.id });
     if (!r.ok && r.error === 'device_not_registered') {
       // Re-bind (e.g. after the database was reset) — still refuses if another account owns it.
-      const reg = await this.rpc('register_device', {
-        p_device_id: this.device.id, p_mac_hash: this.device.macHash, p_hw_hash: this.device.hwHash, p_platform: 'windows', p_label: this.device.label,
-      });
+      const reg = await this.registerDevice();
       if (!reg.ok) {
         await this.signOut();
         if (reg.error === 'too_many_devices') throw new AccountError(reg.message, 'too_many_devices');
@@ -444,4 +513,4 @@ function isJwt(key) {
   return /^eyJ[\w-]*\.[\w-]+\.[\w-]+$/.test(String(key || ''));
 }
 
-module.exports = { Account, AccountError };
+module.exports = { Account, AccountError, getDevice, vmSigns, cleanSerial };

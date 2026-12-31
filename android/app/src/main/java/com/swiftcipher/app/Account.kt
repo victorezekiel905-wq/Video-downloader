@@ -39,6 +39,10 @@ data class AccountStatus(
     val deviceTrialUsed: Boolean = false,
     /** That other account's email, masked (e.g. "j***@gmail.com"). */
     val deviceOwner: String? = null,
+    /** No free trial yet: "virtual" (emulator / rooted phone), "network" (too many new accounts on this connection). */
+    val trialHold: String? = null,
+    /** The server's explanation of [trialHold], shown in the payment window. */
+    val trialMessage: String? = null,
 ) {
     /** No Premium and no free downloads left: nothing can be downloaded until a payment is made. */
     val mustPay get() = !subscribed && !suspended && !isAdmin && !unlimited && freeLeft <= 0
@@ -58,6 +62,8 @@ data class AccountStatus(
             serverTime = o.optString("server_time").takeIf { it.isNotEmpty() && it != "null" },
             deviceTrialUsed = o.optBoolean("device_trial_used"),
             deviceOwner = o.optString("device_owner").takeIf { it.isNotEmpty() && it != "null" },
+            trialHold = o.optString("trial_hold").takeIf { it.isNotEmpty() && it != "null" },
+            trialMessage = o.optString("trial_message").takeIf { it.isNotEmpty() && it != "null" },
         )
     }
 }
@@ -100,6 +106,56 @@ object Account {
         // made for this install instead, so different phones are never taken for the same one.
         deviceId = sha(if (androidId != null) "android:$androidId" else "install:${installId()}")
         hwHash = widevineId()?.let { sha("hw:$it") }
+        check = deviceCheck()
+    }
+
+    /** What the free-trial check saw: {"virtual": emulator?, "rooted": rooted/hooked?, "signs": [...]}. */
+    private var check: JSONObject = JSONObject()
+
+    /**
+     * Emulators (Android Studio, BlueStacks, Nox, MEmu, LDPlayer, MuMu, Genymotion) and rooted phones get no
+     * free downloads: they are how free trials are farmed (a new "phone" in seconds, or a faked device ID).
+     * They can still subscribe. Chromebooks run Android apps for real and are not counted as emulators.
+     */
+    private fun deviceCheck(): JSONObject {
+        val emu = mutableListOf<String>()
+        val root = mutableListOf<String>()
+        val pm = ctx.packageManager
+        val chromebook = pm.hasSystemFeature("org.chromium.arc") || pm.hasSystemFeature("org.chromium.arc.device_management")
+        fun has(pkg: String) = runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+        fun exists(path: String) = runCatching { java.io.File(path).exists() }.getOrDefault(false)
+        val fp = android.os.Build.FINGERPRINT.orEmpty().lowercase()
+        val hw = android.os.Build.HARDWARE.orEmpty().lowercase()
+        val product = android.os.Build.PRODUCT.orEmpty().lowercase()
+        val model = android.os.Build.MODEL.orEmpty().lowercase()
+        val maker = android.os.Build.MANUFACTURER.orEmpty().lowercase()
+        if (!chromebook) {
+            if (fp.startsWith("generic") || fp.contains("emulator") || fp.contains("sdk_gphone") || fp.contains("vbox")) emu += "fingerprint"
+            if (hw in setOf("goldfish", "ranchu", "vbox86", "nox", "ttvm_x86") || hw.contains("vbox")) emu += "hardware:$hw"
+            if (Regex("(^|_)sdk(_|$)|sdk_gphone|emulator|simulator|vbox86p|^nox").containsMatchIn(product)) emu += "product:$product"
+            if (model.contains("emulator") || model.contains("android sdk built for") || model.contains("sdk_gphone")) emu += "model"
+            if (maker.contains("genymotion")) emu += "maker"
+            android.os.Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.startsWith("x86") }?.let { emu += "cpu:$it" }
+            listOf("/dev/socket/qemud", "/dev/qemu_pipe", "/system/lib/libc_malloc_debug_qemu.so", "/sys/qemu_trace",
+                "/system/bin/qemu-props", "/dev/vboxguest", "/dev/vboxuser", "/system/bin/nox-prop", "/system/bin/ldinit",
+                "/system/bin/microvirt-prop", "/system/bin/androVM-prop", "/data/.bluestacks.prop")
+                .filter(::exists).forEach { emu += "file:${it.substringAfterLast('/')}" }
+            listOf("com.bluestacks.settings", "com.bluestacks.home", "com.bluestacks.appmart", "com.bignox.app", "com.vphone.launcher",
+                "com.microvirt.tools", "com.microvirt.launcher", "com.ldmnq.launcher3", "com.android.ld.appstore", "com.mumu.launcher",
+                "com.netease.nemu_vapi_android", "com.genymotion.superuser")
+                .filter(::has).forEach { emu += "app:$it" }
+        }
+        listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/system/su", "/vendor/bin/su",
+            "/data/local/xbin/su", "/data/local/bin/su", "/system/sd/xbin/su", "/data/adb/magisk", "/data/adb/ksu")
+            .filter(::exists).forEach { root += "file:$it" }
+        listOf("com.topjohnwu.magisk", "eu.chainfire.supersu", "com.noshufou.android.su", "com.koushikdutta.superuser",
+            "me.weishu.kernelsu", "de.robv.android.xposed.installer", "org.lsposed.manager")
+            .filter(::has).forEach { root += "app:$it" }
+        return JSONObject()
+            .put("virtual", emu.isNotEmpty())
+            .put("rooted", root.isNotEmpty())
+            .put("signs", org.json.JSONArray((emu + root).take(8)))
+            .put("v", 1)
     }
 
     /** Random ID kept for as long as the app is installed (its own file: signing out doesn't clear it). */
@@ -239,12 +295,27 @@ object Account {
 
     private fun rpc(fn: String, args: JSONObject, auth: Boolean = true) = call("/rest/v1/rpc/$fn", args, auth)
 
-    private fun registerDevice(): JSONObject = rpc("register_device", JSONObject()
-        .put("p_device_id", deviceId)
-        .put("p_mac_hash", JSONObject.NULL)
-        .put("p_hw_hash", hwHash ?: JSONObject.NULL)
-        .put("p_platform", "android")
-        .put("p_label", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"))
+    private fun registerDevice(): JSONObject {
+        fun base() = JSONObject()
+            .put("p_device_id", deviceId)
+            .put("p_mac_hash", JSONObject.NULL)
+            .put("p_hw_hash", hwHash ?: JSONObject.NULL)
+            .put("p_platform", "android")
+            .put("p_label", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+        return rpcCompat("register_device", base().put("p_check", check), base())
+    }
+
+    /** A server without the 2026-12-31 update doesn't know the new argument (404): then call without it. */
+    @Volatile private var oldServer = false
+    private fun rpcCompat(fn: String, args: JSONObject, oldArgs: JSONObject, auth: Boolean = true): JSONObject {
+        if (!oldServer) {
+            try { return rpc(fn, args, auth) } catch (e: AccountException) {
+                if (!(e.status == 404 && (e.reason == "PGRST202" || e.message.orEmpty().contains("function", true)))) throw e
+                oldServer = true
+            }
+        }
+        return rpc(fn, oldArgs, auth)
+    }
 
     // ---------- public API ----------
 

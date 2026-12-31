@@ -10,6 +10,30 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- Free-trial check only: is this an emulator (BlueStacks, Nox, MEmu, LDPlayer, MuMu, Genymotion) or a
+         rooted / hooked phone (Magisk, SuperSU, Xposed)? Only these named apps are visible to Swift Cipher. -->
+    <queries>
+        <package android:name="com.bluestacks.settings" />
+        <package android:name="com.bluestacks.home" />
+        <package android:name="com.bluestacks.appmart" />
+        <package android:name="com.bignox.app" />
+        <package android:name="com.vphone.launcher" />
+        <package android:name="com.microvirt.tools" />
+        <package android:name="com.microvirt.launcher" />
+        <package android:name="com.ldmnq.launcher3" />
+        <package android:name="com.android.ld.appstore" />
+        <package android:name="com.mumu.launcher" />
+        <package android:name="com.netease.nemu_vapi_android" />
+        <package android:name="com.genymotion.superuser" />
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="eu.chainfire.supersu" />
+        <package android:name="com.noshufou.android.su" />
+        <package android:name="com.koushikdutta.superuser" />
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="de.robv.android.xposed.installer" />
+        <package android:name="org.lsposed.manager" />
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

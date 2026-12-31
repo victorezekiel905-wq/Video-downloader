@@ -404,6 +404,9 @@ function renderAccount(state) {
     acct.chip.textContent = s.sub_expires_at && s.free_left === 0
       ? `Premium ended ${fmtDate(s.sub_expires_at)}`
       : s.device_trial_used ? 'No free downloads on this computer'
+      : s.trial_hold === 'virtual' ? 'No free downloads on virtual machines'
+      : s.trial_hold === 'network' ? 'Free downloads not ready yet'
+      : s.trial_hold ? 'Setting up free downloads…'
       : `${s.free_left} of ${s.free_limit} free downloads left`;
     acct.topSub.textContent = s.sub_expires_at ? 'Renew' : 'Go Premium';
   }
@@ -541,8 +544,11 @@ function openPaywall(limitReached) {
     return;
   }
   const deviceUsed = limitReached === 'device' && !(s && s.sub_expires_at);
+  // No free trial yet: virtual machine, or too many new accounts on this internet connection (server's words).
+  const held = limitReached && s && s.trial_hold && s.trial_message && !s.sub_expires_at && !s.subscribed;
   acct.payIntro.textContent = deviceUsed
     ? `The free downloads on this computer were already used by ${(s && s.device_owner) || 'another account'}. Subscribe to download with this account.`
+    : held ? s.trial_message
     : limitReached
     ? s && s.sub_expires_at
       ? `Your Premium ended on ${fmtDate(s.sub_expires_at)}. Renew to keep downloading.`
@@ -703,6 +709,14 @@ async function loadAdmin() {
       // Signed in on a computer or phone whose free trial another account used: no free downloads there.
       const flag = el('span', 'tag warn flag', 'Shared device');
       flag.title = `Uses a device first used by ${a.device_owner || 'a deleted account'}. No free downloads there: must pay.`;
+      st.append(' ', flag);
+    }
+    if (a.trial_hold === 'virtual' || a.trial_hold === 'network') {
+      // No free trial yet: on a virtual machine / emulator / rooted phone, or too many new accounts on one connection.
+      const flag = el('span', 'tag warn flag', a.trial_hold === 'virtual' ? 'Virtual machine' : 'Busy connection');
+      flag.title = a.trial_hold === 'virtual'
+        ? 'Signed up on a virtual machine, emulator or rooted phone: no free downloads there, must pay.'
+        : 'Too many new free accounts on the same internet connection: free downloads wait until later or another connection.';
       st.append(' ', flag);
     }
     const until = el('td', 'small', state === 'active' ? fmtDate(a.sub_expires_at)
