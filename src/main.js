@@ -429,7 +429,7 @@ function extractMedia(html, base) {
 // by scripts that leave no trace in the HTML. The page's cookies are handed to the engine for the download.
 // No access to the computer from the page: sandboxed, no Node, private in-memory session, pop-ups, downloads,
 // permissions and navigating away all refused.
-async function browserCapture(url) {
+async function browserCapture(url, cancel = { aborted: false }) {
   const ses = session.fromPartition(`capture-${Date.now()}-${Math.random().toString(36).slice(2)}`); // in memory only
   ses.setUserAgent(BROWSER_UA);
   ses.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
@@ -490,6 +490,7 @@ async function browserCapture(url) {
     const start = Date.now();
     let kicks = 0; let playSeen = 0;
     while (Date.now() - start < 20000) {
+      if (cancel.aborted) throw new Error('not needed'); // the engine found the video meanwhile
       if (kicks < 4 && Date.now() - start > kicks * 3000) { kick(); kicks++; }
       await new Promise((r) => setTimeout(r, 500));
       await collectLists();
@@ -810,9 +811,221 @@ function recordProc({ pageUrl, title, kind, outDir, tmp }) {
   return p;
 }
 
+// ---------- Swift Cipher's own fast HLS downloader (stream lists found inside pages) ----------
+// Starts at once (no engine start-up), fetches 12 pieces at the same time, decrypts AES-128 pieces (ordinary
+// stream encryption, not copy protection), joins them in order and turns them into a normal MP4 with ffmpeg
+// without re-encoding (original quality). Streams it doesn't handle go to the engine instead.
+function hlsAttrs(s) {
+  const o = {};
+  for (const m of s.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)) o[m[1]] = m[2].replace(/^"|"$/g, '');
+  return o;
+}
+
+async function hlsFetch(u, headers, as = 'text', tries = 4) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 60000);
+    try {
+      const res = await fetch(u, { headers, redirect: 'follow', signal: ctl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return as === 'text' ? await res.text() : Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      last = e;
+      await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+    } finally { clearTimeout(timer); }
+  }
+  throw last;
+}
+
+// A media list -> { init, segs: [{ url, key, n }] }, or null if it isn't handled here.
+function hlsMedia(text, base) {
+  if (/#EXT-X-BYTERANGE|#EXT-X-MAP:[^\n]*BYTERANGE/i.test(text)) return null;
+  let seq = 0; let key = null; let init = null; let pending = false; let keyed = false;
+  const segs = [];
+  for (const l of text.split(/\r?\n/).map((x) => x.trim())) {
+    if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) seq = parseInt(l.slice(22), 10) || 0;
+    else if (l.startsWith('#EXT-X-KEY:')) {
+      const a = hlsAttrs(l.slice(11));
+      if (!a.METHOD || a.METHOD === 'NONE') key = null;
+      else if (a.METHOD === 'AES-128' && a.URI && (!a.KEYFORMAT || a.KEYFORMAT === 'identity')) { key = { uri: new URL(a.URI, base).href, iv: a.IV || null }; keyed = true; }
+      else return null; // SAMPLE-AES / copy protection: not for us (nor anyone)
+    } else if (l.startsWith('#EXT-X-MAP:')) {
+      const a = hlsAttrs(l.slice(11));
+      if (!a.URI) return null;
+      init = new URL(a.URI, base).href;
+    } else if (l.startsWith('#EXTINF')) pending = true;
+    else if (l && !l.startsWith('#') && pending) { segs.push({ url: new URL(l, base).href, key, n: seq + segs.length }); pending = false; }
+  }
+  if (init && keyed) return null; // encrypted start piece: let the engine do it
+  return segs.length ? { init, segs } : null;
+}
+
+// A master list -> its qualities and separate sound tracks.
+function hlsMaster(text, base) {
+  const lines = text.split(/\r?\n/).map((x) => x.trim());
+  const variants = []; const audio = {};
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.startsWith('#EXT-X-MEDIA:')) {
+      const a = hlsAttrs(l.slice(13));
+      if (a.TYPE === 'AUDIO' && a.URI) (audio[a['GROUP-ID']] ||= []).push({ url: new URL(a.URI, base).href, def: a.DEFAULT === 'YES' });
+    } else if (l.startsWith('#EXT-X-STREAM-INF:')) {
+      const a = hlsAttrs(l.slice(18));
+      let j = i + 1; while (j < lines.length && (!lines[j] || lines[j].startsWith('#'))) j++;
+      if (j >= lines.length) continue;
+      const h = Number((/x(\d+)/.exec(a.RESOLUTION || '') || [])[1] || 0);
+      variants.push({ url: new URL(lines[j], base).href, bw: Number(a['AVERAGE-BANDWIDTH'] || a.BANDWIDTH || 0), h, audio: a.AUDIO || null });
+    }
+  }
+  return { variants, audio };
+}
+
+// Downloads one media list into one file, many pieces at once, written in order.
+async function hlsGet(media, headers, file, isStopped, onPiece) {
+  const fd = fs.openSync(file, 'w');
+  const keys = new Map();
+  let failed = null;
+  try {
+    if (media.init) fs.writeSync(fd, await hlsFetch(media.init, headers, 'buf'));
+    const N = media.segs.length; const done = new Array(N); let next = 0; let written = 0;
+    const CONC = 12; const AHEAD = 36; // at most 36 pieces held in memory ahead of the writer
+    const worker = async () => {
+      for (;;) {
+        if (failed) return;
+        if (isStopped()) { failed = new Error('cancelled'); return; }
+        if (next - written >= AHEAD) { await new Promise((r) => setTimeout(r, 40)); continue; }
+        const i = next++;
+        if (i >= N) return;
+        const s = media.segs[i];
+        try {
+          let b = await hlsFetch(s.url, headers, 'buf');
+          if (s.key) {
+            if (!keys.has(s.key.uri)) keys.set(s.key.uri, hlsFetch(s.key.uri, headers, 'buf'));
+            const k = await keys.get(s.key.uri);
+            let iv;
+            if (s.key.iv) iv = Buffer.from(s.key.iv.replace(/^0x/i, '').padStart(32, '0').slice(-32), 'hex');
+            else { iv = Buffer.alloc(16); iv.writeUInt32BE(s.n >>> 0, 12); }
+            const d = crypto.createDecipheriv('aes-128-cbc', k.subarray(0, 16), iv);
+            b = Buffer.concat([d.update(b), d.final()]);
+          }
+          done[i] = b;
+          onPiece(b.length);
+          while (written < N && done[written]) { fs.writeSync(fd, done[written]); done[written] = null; written++; }
+        } catch (e) { failed = failed || e; return; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONC, N) }, worker));
+    if (failed) throw failed;
+  } finally { fs.closeSync(fd); }
+}
+
+const fmtSpeed = (bps) => (bps >= 1048576 ? `${(bps / 1048576).toFixed(1)}MiB/s` : `${Math.round(bps / 1024)}KiB/s`);
+const fmtEta = (s) => (s == null || !isFinite(s) ? 'NA' : `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.round(s % 60)).padStart(2, '0')}`);
+
+// Looks like the engine process to startDownload (same progress lines, 'close', stop()), like recordProc.
+// fallbackArgs: the engine's own arguments, used if this stream is one it doesn't handle.
+function hlsProc({ hls, quality, kind, title, outDir, tmp, fallbackArgs }) {
+  const { EventEmitter } = require('events');
+  const { PassThrough } = require('stream');
+  const p = new EventEmitter();
+  p.stdout = new PassThrough(); p.stderr = new PassThrough(); p.pid = 0;
+  let stopped = false; let handedOver = false;
+  p.stop = () => { stopped = true; };
+  const giveToEngine = () => {
+    handedOver = true;
+    const child = spawn(ytdlpPath(), fallbackArgs, { env: engineEnv(), windowsHide: true });
+    p.pid = child.pid;
+    p.stop = () => { stopped = true; execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {}); };
+    child.stdout.pipe(p.stdout); child.stderr.pipe(p.stderr);
+    child.on('error', () => { p.stdout.end(); setTimeout(() => p.emit('close', 1), 100); });
+    child.on('close', (c) => setTimeout(() => p.emit('close', c), 100));
+  };
+  (async () => {
+    let code = 1;
+    try {
+      p.stdout.write('[SC]0%|starting|NA|NA|NA\n');
+      const headers = hls.headers || {};
+      const text = await hlsFetch(hls.url, headers);
+      let video = null; let audio = null;
+      if (/#EXT-X-STREAM-INF/.test(text)) {
+        const m = hlsMaster(text, hls.url);
+        const vs = m.variants.sort((a, b) => (a.h - b.h) || (a.bw - b.bw));
+        if (vs.length) {
+          const q = Number(quality) || 0;
+          let v = vs[vs.length - 1];
+          if (kind === 'audio') v = vs[0];
+          else if (q > 0) v = [...vs].reverse().find((x) => x.h && x.h <= q) || vs[0];
+          video = hlsMedia(await hlsFetch(v.url, headers), v.url);
+          const group = v.audio && m.audio[v.audio];
+          if (video && group?.length) {
+            const a = group.find((x) => x.def) || group[0];
+            audio = hlsMedia(await hlsFetch(a.url, headers), a.url);
+            if (!audio) video = null;
+          }
+        }
+      } else video = hlsMedia(text, hls.url);
+      if (stopped) throw new Error('cancelled');
+      if (!video) { giveToEngine(); return; }
+
+      const total = video.segs.length + (audio ? audio.segs.length : 0);
+      let pieces = 0; let bytes = 0; let lastLine = 0;
+      const t0 = Date.now();
+      const onPiece = (n) => {
+        pieces++; bytes += n;
+        if (Date.now() - lastLine < 250 && pieces < total) return;
+        lastLine = Date.now();
+        const el = Math.max((Date.now() - t0) / 1000, 0.5);
+        p.stdout.write(`[SC]${Math.min(99.9, (pieces / total) * 100).toFixed(1)}%|${fmtSpeed(bytes / el)}|${fmtEta((total - pieces) * (el / pieces))}|NA|NA\n`);
+      };
+      const vFile = path.join(tmp, `stream-v${video.init ? '.mp4' : '.ts'}`);
+      const aFile = audio ? path.join(tmp, `stream-a${audio.init ? '.mp4' : '.ts'}`) : null;
+      await Promise.all([hlsGet(video, headers, vFile, () => stopped, onPiece),
+        audio ? hlsGet(audio, headers, aFile, () => stopped, onPiece) : null]);
+      if (stopped) throw new Error('cancelled');
+
+      p.stdout.write('[SC]100%|finishing|NA|NA|NA\n');
+      const ext = kind === 'audio' ? '.mp3' : '.mp4';
+      let out = path.join(outDir, safeName(title) + ext);
+      for (let n = 2; fs.existsSync(out); n++) out = path.join(outDir, `${safeName(title)} (${n})${ext}`);
+      const inputs = aFile ? [vFile, aFile] : [vFile];
+      const ffArgs = (mode) => {
+        const a = ['-hide_banner', '-loglevel', 'error', '-y'];
+        for (const f of inputs) a.push('-i', f);
+        if (aFile) a.push('-map', '0:v:0?', '-map', '1:a:0?'); else a.push('-map', '0:v?', '-map', '0:a?');
+        if (kind === 'audio') a.push('-vn', '-c:a', 'libmp3lame', '-q:a', '0', out);
+        else if (mode === 'copy') a.push('-c', 'copy', '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', out);
+        else if (mode === 'audio') a.push('-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out);
+        else a.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out);
+        return a;
+      };
+      const runFf = (a) => new Promise((resolve) => {
+        const ff = spawn(path.join(BUNDLED_BIN, 'ffmpeg.exe'), a, { windowsHide: true });
+        p.stop = () => { stopped = true; try { ff.kill(); } catch {} };
+        ff.on('close', (c) => resolve(c === 0)); ff.on('error', () => resolve(false));
+      });
+      let ok = false;
+      for (const mode of kind === 'audio' ? ['audio-only'] : ['copy', 'audio', 'encode']) {
+        if (stopped) break;
+        ok = await runFf(ffArgs(mode));
+        if (ok) break;
+      }
+      if (stopped) { try { fs.rmSync(out, { force: true }); } catch {} throw new Error('cancelled'); }
+      if (!ok) { try { fs.rmSync(out, { force: true }); } catch {} throw Object.assign(new Error("The video couldn't be saved. Please try again."), { friendly: true }); }
+      p.stdout.write(`[CFDONE]${out}\n`);
+      code = 0;
+    } catch (e) {
+      if (e.message !== 'cancelled') p.stderr.write(`ERROR: ${e.friendly ? e.message : "The download was interrupted (the connection may have dropped). Please try again."}\n`);
+    } finally {
+      if (!handedOver) { p.stdout.end(); setTimeout(() => p.emit('close', code), 100); }
+    }
+  })();
+  return p;
+}
+
 // Checks a stream list found in a page in well under a second, without starting the engine (which takes
 // 5-12 s on some computers): it must really be a list of video pieces, and not copy-protected (DRM can't
-// be saved by anyone). Returns 'ok', 'drm' or null (couldn't tell: let the engine look at it).
+// be saved by anyone). Returns 'hls', 'dash', 'drm' or null (couldn't tell: let the engine look at it).
 async function checkList(u, referer, cookieHeader) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
@@ -823,9 +1036,9 @@ async function checkList(u, referer, cookieHeader) {
     const t = (await res.text()).slice(0, 200000);
     if (/^\s*#EXTM3U/.test(t)) {
       if (/#EXT-X-(SESSION-)?KEY:[^\n]*(SAMPLE-AES|KEYFORMAT="(?!identity")|widevine|playready|streamingkeydelivery|skd:)/i.test(t)) return 'drm';
-      return /#EXTINF|#EXT-X-STREAM-INF/.test(t) ? 'ok' : null;
+      return /#EXTINF|#EXT-X-STREAM-INF/.test(t) ? 'hls' : null;
     }
-    if (/<MPD[\s>]/i.test(t)) return /<ContentProtection/i.test(t) ? 'drm' : 'ok';
+    if (/<MPD[\s>]/i.test(t)) return /<ContentProtection/i.test(t) ? 'drm' : 'dash';
     return null;
   } catch { return null; } finally { clearTimeout(timer); }
 }
@@ -833,7 +1046,16 @@ async function checkList(u, referer, cookieHeader) {
 // Works out how to download a link and what it contains. Never throws.
 async function resolveInfo(url) {
   if (!/^https?:\/\//i.test(url)) return { error: "That doesn't look like a valid link. It should start with http:// or https://" };
+  // On a site the engine may not know, open the page in the hidden browser AT THE SAME TIME as asking the
+  // engine (each engine start costs 5-12 s on some computers). If the engine finds the video, the hidden
+  // page is closed at once. The big sites the engine always handles, and direct file links, skip this.
+  const host = (() => { try { return new URL(url).hostname.toLowerCase(); } catch { return ''; } })();
+  const big = /(^|\.)(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|vimeo\.com|dailymotion\.com|dai\.ly|soundcloud\.com|reddit\.com|redd\.it|twitch\.tv|bilibili\.com|pinterest\.[a-z.]+|pin\.it|linkedin\.com|snapchat\.com|threads\.net|tumblr\.com|vk\.com|ok\.ru|rumble\.com|bitchute\.com|odysee\.com|streamable\.com|imgur\.com|bandcamp\.com|mixcloud\.com|ted\.com|archive\.org)$/i.test(host);
+  const direct = /\.(mp4|m4v|webm|mov|mkv|mp3|m4a|m3u8|mpd)(\?|$)/i.test(url);
+  const spec = { aborted: false };
+  const capSpec = big || direct ? null : browserCapture(url, spec);
   let r = await probe(url);
+  if (r.code === 0 || HOPELESS.test(r.stderr)) spec.aborted = true;
   let route = null; let pageTitle = '';
   if (r.code !== 0 && !HOPELESS.test(r.stderr)) {
     const first = r;
@@ -847,13 +1069,13 @@ async function resolveInfo(url) {
     const unsupported = !known && /Unsupported URL/i.test(first.stderr);
     // Was the page itself refused (bot check, sign-in, 401/403)? Only then can the page's cookies help.
     const gated = known || /not a bot|sign in|log ?in|cookies|captcha|cloudflare|HTTP Error 40[13]/i.test(first.stderr);
-    const capEarly = unsupported ? browserCapture(url) : null;
+    const capEarly = capSpec || (unsupported ? browserCapture(url) : null);
     // Ask again as a browser and read the page itself at the same time (saves waiting for one, then the other).
     const [ri, page] = known ? [first, { title: '', finalUrl: url, media: [], frames: [] }]
       : await Promise.all([unsupported ? Promise.resolve(first) : probe(url, imp),
         sniffPage(url).catch(() => ({ title: '', finalUrl: url, media: [], frames: [] }))]);
     r = ri;
-    if (r.code === 0) route = { target: url, extra: imp };
+    if (r.code === 0) { route = { target: url, extra: imp }; spec.aborted = true; }
     else {
       pageTitle = page.title;
       const hdr = ['--referer', page.finalUrl, '--add-headers', `User-Agent:${BROWSER_UA}`];
@@ -864,6 +1086,7 @@ async function resolveInfo(url) {
         }
         if (route) break;
       }
+      if (route) spec.aborted = true;
       let cap = null;
       if (!route) {
         cap = await (capEarly || browserCapture(url));
@@ -872,11 +1095,13 @@ async function resolveInfo(url) {
         // then downloaded directly, many pieces at once, at full quality. Much faster than recording.
         for (const u of cap.lists || []) {
           const ok = await checkList(u, cap.finalUrl, cap.cookieHeader);
-          if (ok !== 'ok') continue;
+          if (ok !== 'hls' && ok !== 'dash') continue;
           const host = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
           const title = pageTitle || cap.title || host || 'Video';
           routes.set(url, { target: u, title,
-            extra: ['--referer', cap.finalUrl, '--add-headers', `User-Agent:${BROWSER_UA}`, ...(cap.cookieFile ? ['--cookies', cap.cookieFile] : [])] });
+            extra: ['--referer', cap.finalUrl, '--add-headers', `User-Agent:${BROWSER_UA}`, ...(cap.cookieFile ? ['--cookies', cap.cookieFile] : [])],
+            // HLS: saved by Swift Cipher's own fast downloader (falls back to the engine for unusual streams).
+            hls: ok === 'hls' ? { url: u, headers: { 'User-Agent': BROWSER_UA, Referer: cap.finalUrl, ...(cap.cookieHeader ? { Cookie: cap.cookieHeader } : {}) } } : null });
           infoCache.set(url, { type: 'video' });
           return {
             type: 'video', sizes: {}, title, uploader: '',
@@ -1088,7 +1313,10 @@ function startDownload(opts, useId, free = false) {
   // The general rule (any page where a video plays): record it as it plays instead of running the engine.
   const proc = route?.record
     ? recordProc({ pageUrl: route.pageUrl, title: opts.title, kind: opts.kind, outDir: dir, tmp })
-    : spawn(ytdlpPath(), args, { env: engineEnv(), windowsHide: true });
+    // A stream list found inside a page: Swift Cipher's own fast downloader (the engine if it can't).
+    : route?.hls && !opts.playlist
+      ? hlsProc({ hls: route.hls, quality: opts.quality, kind: opts.kind, title: route.title || opts.title, outDir: dir, tmp, fallbackArgs: args })
+      : spawn(ytdlpPath(), args, { env: engineEnv(), windowsHide: true });
   const job = { proc, cancelled: false, free, tmp, giveBack };
   jobs.set(id, job);
 
