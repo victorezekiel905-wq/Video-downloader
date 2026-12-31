@@ -265,8 +265,8 @@ function registerIpc() {
   ipcMain.handle('account-reset-password', wrap((_e, email, password) => account.resetPassword(email, password)));
   ipcMain.handle('account-sign-out', wrap(() => account.signOut()));
   ipcMain.handle('account-refresh', wrap(() => account.refreshStatus()));
-  ipcMain.handle('account-subscribe', wrap(async () => {
-    const link = await account.createPayment();
+  ipcMain.handle('account-subscribe', wrap(async (_e, autoRenew) => {
+    const link = await account.createPayment(autoRenew === true);
     // Only ever open Flutterwave's own checkout pages.
     if (!/^https:\/\/([a-z0-9-]+\.)*flutterwave\.com\//i.test(link)) throw new Error('Unexpected payment link.');
     await shell.openExternal(link);
@@ -278,7 +278,13 @@ function registerIpc() {
     let checked = null;
     try { checked = await account.checkPayments(); } catch {}
     await account.refreshStatus();
-    return { applied: checked?.applied || 0 };
+    return { applied: (checked?.applied || 0) + (checked?.renewed || 0) };
+  }));
+
+  // Auto-renew on/off (off deletes the saved card on the server).
+  ipcMain.handle('account-auto-renew', wrap(async (_e, on) => {
+    await account.setAutoRenew(on === true);
+    return {};
   }));
 
   // Admin dashboard. The server checks the admin list itself; this is only a convenience gate.
@@ -299,7 +305,7 @@ function registerIpc() {
       account.checkPayments().catch(() => null),
     ]);
     return { payments: r.payments || [], lastWebhook: r.last_webhook || null, events: r.events || [],
-      health: check?.health || null, functionMissing: !!check?.missing };
+      health: check?.health || null, functionMissing: !!check?.missing, autoRenew: r.auto_renew || null };
   }));
   ipcMain.handle('admin-update', wrap(async (_e, email, action, amount, unit) => {
     if (!account.isAdmin) throw new Error('Admins only.');
@@ -1456,16 +1462,40 @@ function stopPremiumJobs() {
   send('premium-ended', { stopped });
 }
 
+// Auto-renew: shortly before Premium ends, ask the server to renew with the saved card (the server's
+// timer does it too; this makes it happen on time even if that timer is late). At most every 10 minutes.
+let renewTimer = null, lastRenewAsk = 0;
+async function askRenewal() {
+  if (Date.now() - lastRenewAsk < 10 * 60_000) return;
+  lastRenewAsk = Date.now();
+  try {
+    const r = await account.checkPayments();
+    if (r?.renewed || r?.applied) await account.refreshStatus();
+  } catch {}
+}
+
 function premiumGuard(s) {
   clearTimeout(guardTimer); guardTimer = null;
+  clearTimeout(renewTimer); renewTimer = null;
   if (LICENSING_OFF || !s) return;
-  if (!s.subscribed) { if ([...jobs.values()].some((j) => !j.free && !j.cancelled)) stopPremiumJobs(); return; }
+  if (!s.subscribed) {
+    if ([...jobs.values()].some((j) => !j.free && !j.cancelled)) stopPremiumJobs();
+    // Ended while a card is saved (e.g. the PC was off): renew now.
+    if (s.auto_renew && s.sub_expires_at && !s.suspended && !s.unlimited) askRenewal();
+    return;
+  }
   if (s.unlimited || s.is_admin || !s.sub_expires_at) return;
   const skew = s.server_time ? Date.now() - new Date(s.server_time).getTime() : 0;
   const endsAt = new Date(s.sub_expires_at).getTime() + skew;          // expiry on this PC's clock
+  if (s.auto_renew) {
+    const askAt = endsAt - 45 * 60_000;                                // inside the server's 60-minute window
+    const renewWait = askAt - Date.now();
+    if (renewWait < 0x7fffffff) renewTimer = setTimeout(askRenewal, Math.max(renewWait, 0));
+  }
   const wait = Math.min(endsAt - Date.now() + 500, 0x7fffffff);
   guardTimer = setTimeout(async () => {
     if (Date.now() < endsAt) return premiumGuard(account.status);     // timer cap reached; re-arm
+    if (account.status?.auto_renew) { lastRenewAsk = 0; await askRenewal(); }
     try { await account.refreshStatus(); }                             // renewed in time? (re-runs this guard)
     catch { stopPremiumJobs(); }                                       // can't confirm: it has expired
   }, Math.max(wait, 0));

@@ -7,7 +7,11 @@ How the system works:
 - **No free-trial farming.** New accounts get **no free downloads on virtual machines, emulators or rooted phones**, though they can still pay. A computer whose IDs were faked is still recognised by its disk, BIOS and motherboard serial numbers. At most **3 new free trials per internet connection, for good**: no daily or monthly reset, and waiting never unlocks anything. A new account on an **old app version** (before 0.1.3) gets no free downloads until it updates. The dashboard flags these accounts (**Virtual machine**, **Connection limit**, **Old app**). The 7 free downloads themselves are 7 in total, never reset: the 8th always asks for payment, whether the 7 took five minutes or a year. See "Limits to know".
 - Forgotten password: the user can set a new one on the computer or phone where the account was first used. Anywhere else, you set a new one for them in the admin panel (**Set password**).
 - Each account gets **exactly 7 free downloads**. The 8th asks for payment. A failed or cancelled download is given back only if nothing finished downloading (at most 3 times per account).
-- After that, the user pays monthly through Flutterwave. Each payment adds 30 days. Nothing renews automatically: when the 30 days end, Premium closes at once and the payment window opens. Paying again opens it at once.
+- After that, the user pays monthly through Flutterwave. Each payment adds 30 days.
+- **Auto-renew.** Before paying, the customer sees **Renew automatically every 30 days with the card I pay with**, ticked by default. If they pay **by card** with it ticked, Premium renews by itself: about an hour before the 30 days end, the server charges the same card and adds 30 more days. Nobody has to click anything. See "Auto-renew" below.
+  - Not enough money on the card: it tries again every 24 hours, up to 15 times. Any payment the customer makes also resets this.
+  - The customer can turn it off at any time (payment window → **Turn off auto-renew**). That deletes the saved card, and Premium stays on until its end date.
+  - Bank transfer and USSD payments, and payments made with apps older than 0.1.7, don't renew by themselves. When Premium ends without a renewal, it closes at once and the payment window opens. Paying again opens it at once.
   - **Nigeria: ₦1,499 / month** (card, bank transfer or USSD).
   - **Everyone else: US$1.07 / month (the dollar equivalent of ₦1,499 at about ₦1,399 per dollar, December 2026)** (card).
   - The app chooses by the user's country: Windows region setting, or the phone's SIM/network. The server sets the actual charge, and you can change prices at any time without rebuilding the apps (see "Useful admin tasks" below).
@@ -36,9 +40,9 @@ You need two free accounts: **Supabase** (the database and server) and **Flutter
    - It creates the tables, the rules (7 free downloads, device lock, Premium, refunds), the payment check, your super-admin account and the keep-awake function.
    - It is safe to run again later. It never resets accounts, payments or prices you've changed.
    - If the SQL Editor warns that the query contains destructive operations, that's expected: the file removes old versions of its own functions before re-creating them. Confirm to run it.
-   - Then run **`Swift Cipher - database update 2026-12-31.sql`** the same way. It adds the one-free-trial-per-device rule and the anti-farming rules (virtual machines, faked IDs, one connection). At the end it shows one row: **Swift Cipher update 2026-12-31 installed**.
-   - (The same SQL is also in `backend/supabase/migrations/`, split into 9 files. You don't need to run those as well.)
-   - **Already ran an older copy?** Run **`Swift Cipher - admin dashboard update.sql`** (if you haven't yet), then **`Swift Cipher - database update 2026-12-31.sql`**. Both keep every account, payment and price, and are safe to run twice. (The 2026-12-31 file includes everything from the 2026-12-30 one.)
+   - Then run **`Swift Cipher - database update 2027-01-01.sql`** the same way. It adds the one-free-trial-per-device rule, the anti-farming rules (virtual machines, faked IDs, one connection) and auto-renew with its 15-minute timer. At the end it shows one row: **Swift Cipher update 2027-01-01 installed**. `timer_extension_on` and `web_calls_extension_on` should be **true**. If either is false, turn on **pg_cron** and **pg_net** under **Database → Extensions**, then run the file again.
+   - (The same SQL is also in `backend/supabase/migrations/`, split into 10 files. You don't need to run those as well.)
+   - **Already ran an older copy?** Run **`Swift Cipher - admin dashboard update.sql`** (if you haven't yet), then **`Swift Cipher - database update 2027-01-01.sql`**. Both keep every account, payment and price, and are safe to run twice. (The 2027-01-01 file includes everything from the 2026-12-30 and 2026-12-31 ones.)
 3. **Let new accounts open straight away.** Go to **Authentication → Sign In / Providers**:
    - **Allow new users to sign up:** ON.
    - **Confirm email:** OFF. This is the important one. With it on, new accounts would wait for an email that never comes.
@@ -107,11 +111,12 @@ npx supabase functions deploy create-payment --no-verify-jwt
 npx supabase functions deploy check-payment --no-verify-jwt
 npx supabase functions deploy flutterwave-webhook --no-verify-jwt
 npx supabase functions deploy payment-return --no-verify-jwt
+npx supabase functions deploy auto-renew --no-verify-jwt
 ```
 
 Notes:
 - Supabase provides the project URL and keys to the functions automatically. The functions work with both the new keys (publishable/secret) and the legacy ones (anon/service_role).
-- `--no-verify-jwt` is correct for all four. `create-payment` and `check-payment` check the user's sign-in themselves and refuse anyone not signed in, so Supabase's gateway check isn't needed. Leaving it off means the functions work the same with the new and the old key types.
+- `--no-verify-jwt` is correct for all five. `create-payment` and `check-payment` check the user's sign-in themselves and refuse anyone not signed in, so Supabase's gateway check isn't needed. `auto-renew` only answers the database's own timer, which sends a private key stored in the database (`renew_config.run_key`). Leaving it off means the functions work the same with the new and the old key types.
 - `check-payment` is the app's **I have paid** button: it asks Flutterwave directly about the user's own recent checkouts, in case Flutterwave's webhook notice is slow or lost, and applies the same checks as the webhook.
 
 **How a payment is protected:**
@@ -121,6 +126,31 @@ Notes:
 - Test-mode and Live-mode payments are kept apart by Flutterwave. A test-card payment can't open Premium once you use Live keys. Payments record which mode they were made in, and "money received" counts Live payments only.
 - At most 5 checkouts per account per 10 minutes. Stopped and unlimited accounts can't pay.
 - The apps can't read or write any table. Crediting a payment (`apply_payment`) can only be done by the payment functions.
+
+### Auto-renew
+
+How it works:
+- A card payment gives Swift Cipher a **card token** from Flutterwave, never the card number. It is kept in `saved_cards`, which no app can read, and only if the customer ticked **Renew automatically**. The token can only be charged together with your Flutterwave secret key.
+- A database timer (`pg_cron`, every 15 minutes) wakes the `auto-renew` function whenever an account is within 60 minutes of its end. The function charges the token through Flutterwave's tokenized charge (`/v3/tokenized-charges`) for the current price in the `prices` table. It asks Flutterwave again to confirm the charge (the same checks as any payment), then adds 30 days.
+- The app also asks for the renewal itself when Premium is about to end, so it renews on time even if the timer is late.
+- **One charge at a time per account.** A renewal whose answer hasn't come back blocks the next one until Flutterwave confirms it either way, so a slow answer can never cause a double charge.
+- Paused (shown to the customer, with **Try my card again**): the bank asked for a confirmation code, the card expired or is invalid, 15 declines in a row, or Premium ended over 45 days ago.
+
+**Ask Flutterwave to allow charging saved cards (do this once).** Charging a saved card without the customer present is called **tokenized charges** or **card on file**. Flutterwave may need to switch this on for your account: email **hi@flutterwavego.com** (or your account manager) from your Flutterwave login email. Ask them to enable *tokenized card charges (card on file / recurring, no OTP)* for your Live account. Until they do, the bank may ask for a confirmation on renewals. When that happens, the renewal is paused for that customer and the app asks them to pay as usual. Nobody is charged without it going through.
+
+Check it is working: **Admin → Payments** shows **Auto-renew timer is running**, the number of cards on auto-renew, and renewals (tagged **Auto-renew**) in the payment list.
+
+Settings (SQL Editor, optional):
+
+```sql
+-- Renew 2 hours before the end instead of 1; retry every 12 hours; pause after 10 declines.
+update public.renew_config set lead_minutes = 120, retry_hours = 12, max_failures = 10;
+-- Switch auto-renew off for everyone (cards stay saved).
+update public.renew_config set enabled = false;
+-- See who is on auto-renew.
+select a.email, c.brand, c.last4, c.failures, c.last_result, c.stopped_reason
+  from public.saved_cards c join public.accounts a using (user_id);
+```
 
 ---
 

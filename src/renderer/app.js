@@ -397,8 +397,10 @@ function renderAccount(state) {
     acct.topSub.classList.add('hidden');
   } else if (s.subscribed) {
     acct.chip.classList.add('premium');
-    acct.chip.textContent = `Premium · until ${fmtDate(s.sub_expires_at)}`;
-    acct.topSub.textContent = 'Renew';
+    acct.chip.textContent = s.auto_renew
+      ? `Premium · renews ${fmtDate(s.sub_expires_at)}`
+      : `Premium · until ${fmtDate(s.sub_expires_at)}`;
+    acct.topSub.textContent = s.auto_renew ? 'Manage' : 'Renew';
   } else {
     if (s.free_left === 0) acct.chip.classList.add('empty');
     acct.chip.textContent = s.sub_expires_at && s.free_left === 0
@@ -442,6 +444,7 @@ async function silentRefresh(force) {
     if (now.suspended) toast('Your Premium has been stopped.');
     else openPaywall(true);                       // Premium just ran out: show the payment window at once
   } else if (before && now && !before.subscribed && now.subscribed) {
+    closePaywall();                               // e.g. auto-renew went through while it was open
     toast(now.unlimited ? 'Unlimited downloads are now on.' : `Premium is active until ${fmtDate(now.sub_expires_at)}.`);
   }
 }
@@ -559,7 +562,8 @@ function openPaywall(limitReached) {
       : 'Unlimited downloads for a month.';
   const price = (accountState && accountState.price) || { currency: 'USD', label: '$1.07' };
   $('payPrice').textContent = price.label;
-  acct.payBtn.textContent = `Subscribe for ${price.label}`;
+  acct.payBtn.textContent = s && s.auto_renew && s.subscribed ? `Pay ${price.label} now for 30 more days` : `Subscribe for ${price.label}`;
+  renderRenew(s, price);
   $('payMethods').textContent = price.currency === 'NGN'
     ? 'Pay by card, bank transfer or USSD (Flutterwave)'
     : 'Pay by card: Visa, Mastercard and more (Flutterwave)';
@@ -568,6 +572,45 @@ function openPaywall(limitReached) {
   acct.payBtn.disabled = false;
   acct.pay.classList.remove('hidden');
 }
+
+// Auto-renew in the payment window: the choice before paying, or the saved card (and any problem).
+// Hidden when the server doesn't support it yet (no auto_renew_supported in the status).
+function renderRenew(s, price) {
+  const supported = !!(s && s.auto_renew_supported);
+  const on = supported && s.auto_renew;
+  const paused = supported && !!s.renew_card && s.renew_paused;
+  $('payRenewChoice').classList.toggle('hidden', !supported || on);
+  $('payRenewOn').classList.toggle('hidden', !(on || paused));
+  $('payRenewRetry').classList.toggle('hidden', !paused);
+  $('payRenewOff').textContent = paused ? 'Remove my saved card' : 'Turn off auto-renew';
+  if (on || paused) {
+    const card = s.renew_card || 'your card';
+    $('payRenewText').textContent = paused
+      ? `Auto-renew is paused for ${card}.`
+      : s.subscribed
+        ? `Auto-renew is on: ${card} will be charged ${price.label} on ${fmtDate(s.sub_expires_at)} for 30 more days.`
+        : s.renew_problem ? `Auto-renew is on with ${card}.`
+        : `Auto-renew is on: we are renewing Premium with ${card}.`;
+  }
+  const problem = supported && (on || paused) ? s.renew_problem : null;
+  $('payRenewProblem').textContent = problem || '';
+  $('payRenewProblem').classList.toggle('hidden', !problem);
+}
+
+async function changeAutoRenew(on) {
+  if (!on && !confirm('Turn off auto-renew? Your saved card will be removed. Premium stays on until its end date.')) return;
+  acct.payError.textContent = '';
+  const r = await window.api.setAutoRenew(on);
+  renderAccount(r.account);
+  if (!r.ok) { acct.payError.textContent = r.error; return; }
+  const s = r.account.status;
+  renderRenew(s, (accountState && accountState.price) || { currency: 'USD', label: '$1.07' });
+  acct.payBtn.textContent = `Subscribe for ${((accountState && accountState.price) || { label: '$1.07' }).label}`;
+  toast(on ? 'Auto-renew is on again. We will try your card shortly.' : 'Auto-renew is off and your card was removed.');
+  if (on) checkPayment(false, true);
+}
+$('payRenewOff').addEventListener('click', () => changeAutoRenew(false));
+$('payRenewRetry').addEventListener('click', () => changeAutoRenew(true));
 
 function closePaywall() {
   acct.pay.classList.add('hidden');
@@ -592,7 +635,11 @@ async function checkPayment(manual, askFlutterwave) {
 
 acct.payBtn.addEventListener('click', async () => {
   acct.payBtn.disabled = true; acct.payError.textContent = '';
-  const r = await window.api.subscribe();
+  const st = accountState && accountState.status;
+  // Ticked box, or auto-renew already on (a new card payment then replaces the saved card).
+  const autoRenew = !!(st && st.auto_renew_supported &&
+    (st.auto_renew || (!$('payRenewChoice').classList.contains('hidden') && $('payRenewBox').checked)));
+  const r = await window.api.subscribe(autoRenew);
   if (!r.ok) { acct.payBtn.disabled = false; acct.payError.textContent = r.error; return; }
   acct.payWaiting.classList.remove('hidden');
   clearInterval(payPoll);
@@ -770,6 +817,13 @@ async function loadPayments() {
   const w = r.lastWebhook;
   parts.push(w ? ['', `Last payment notice from Flutterwave: ${fmtDateTime(w.at)} (${w.result})`]
     : ['', 'No payment notice from Flutterwave received yet.']);
+  const ar = r.autoRenew;
+  if (!ar) parts.push(['warn', 'Auto-renew: run the database update to turn it on.']);
+  else {
+    parts.push(ar.timer && ar.url_set ? ['ok', 'Auto-renew timer is running (every 15 minutes)']
+      : ['warn', 'Auto-renew timer is not set up: renewals happen only while the customer has the app open.']);
+    parts.push(['', `Auto-renew: ${ar.cards} card(s) on, ${ar.paused} paused, ${ar.renewed_30d} renewed in the last 30 days`]);
+  }
   admin.health.replaceChildren(...parts.map(([c, t]) => el('span', c, t)));
 
   admin.payRows.replaceChildren();
@@ -779,7 +833,10 @@ async function loadPayments() {
   }
   for (const p of r.payments) {
     const tr = el('tr'); tr.dataset.ref = p.tx_ref;
-    const st = el('td'); st.append(el('span', `tag ${p.status === 'paid' ? 'on' : ''}`, p.status === 'paid' ? 'Paid' : 'Waiting'));
+    const st = el('td');
+    st.append(el('span', `tag ${p.status === 'paid' ? 'on' : p.status === 'failed' ? 'off' : ''}`,
+      p.status === 'paid' ? 'Paid' : p.status === 'failed' ? 'Declined' : 'Waiting'));
+    if (p.kind === 'renewal') st.append(' ', el('span', 'tag', 'Auto-renew'));
     tr.append(el('td', 'small', fmtDateTime(p.created_at)), el('td', 'email', p.email || '—'),
       el('td', 'small', fmtMoney(p.currency, p.amount)), st,
       el('td', 'small', p.paid_at ? fmtDateTime(p.paid_at) : '—'),

@@ -423,6 +423,13 @@ main {
 .tag.on { background: var(--accent-soft); color: var(--accent); }
 .tag.admin { background: #fef3c7; color: #92400e; }
 .tag.off { color: var(--danger); }
+.renew-choice { display: flex; gap: 10px; align-items: flex-start; margin: -6px 0 16px; font-size: 13px; cursor: pointer; }
+.renew-choice input { margin-top: 2px; width: 16px; height: 16px; flex: none; }
+.renew-choice small { display: block; color: var(--muted); margin-top: 2px; }
+.renew-on { margin: -6px 0 16px; font-size: 13px; }
+.renew-on p { margin: 0 0 6px; }
+.renew-on .link { margin-right: 12px; }
+.renew-problem { color: var(--danger); }
 .waiting { margin-top: 14px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
 /* ---------- toast ---------- */

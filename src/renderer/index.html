@@ -91,7 +91,7 @@
       <button class="link" id="updateBtn">Check for updates</button>
     </div>
     <p class="legal">Only download content you own or have permission to use. Respect creators and copyright.
-      Swift Cipher is a product of Synergy Swift Technology Limited (RC 9979873).</p>
+      Swift Cipher is owned and operated by Synergy Swift Technology Limited (RC 9979873).</p>
   </footer>
 
   <!-- Create account / sign in (email + password, no email code) -->
@@ -127,6 +127,18 @@
         <li>Up to 4K video, MP3 and whole playlists</li>
         <li id="payMethods">Secure payment by Flutterwave</li>
       </ul>
+      <!-- Auto-renew: the choice before paying, or the saved card once it is on. -->
+      <label id="payRenewChoice" class="renew-choice hidden">
+        <input type="checkbox" id="payRenewBox" checked>
+        <span><b>Renew automatically every 30 days</b> with the card I pay with.
+          <small>Turn it off anytime here. Bank transfer and USSD payments don't renew by themselves.</small></span>
+      </label>
+      <div id="payRenewOn" class="renew-on hidden">
+        <p id="payRenewText"></p>
+        <p id="payRenewProblem" class="renew-problem hidden"></p>
+        <button class="link" id="payRenewRetry">Try my card again</button>
+        <button class="link" id="payRenewOff">Turn off auto-renew</button>
+      </div>
       <button class="primary big wide" id="payBtn">Subscribe</button>
       <div id="payWaiting" class="waiting hidden">
         <span class="spinner"></span> Waiting for your payment… Complete it in the browser window that opened.

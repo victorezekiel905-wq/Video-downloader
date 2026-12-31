@@ -92,12 +92,28 @@ async function applyVerified(res: Response, body: any, expectedRef?: string): Pr
   if (typeof d.tx_ref !== 'string' || !d.tx_ref.startsWith('SC-')) return { ok: false, reason: 'not_swiftcipher', flw_tx_id: d.id };
   if (expectedRef && d.tx_ref !== expectedRef) return { ok: false, reason: 'wrong_reference', flw_tx_id: d.id };
 
-  const { data, error } = await adminClient().rpc('apply_payment', {
+  const args = {
     p_tx_ref: d.tx_ref,
     p_flw_tx_id: d.id,
     p_amount: Number(d.amount),
     p_currency: String(d.currency),
-  });
+  };
+  // A card payment comes with a card token (never the card number). The database keeps it only if the
+  // customer chose "Renew automatically" for this checkout, so Premium can renew by itself.
+  const c = d.card && typeof d.card.token === 'string' && d.card.token ? d.card : null;
+  const card = c ? {
+    token: c.token,
+    email: typeof d.customer?.email === 'string' ? d.customer.email : null,
+    brand: c.type ?? null,
+    last4: c.last_4digits != null ? String(c.last_4digits) : null,
+    expiry: c.expiry ?? null,
+  } : null;
+  const db = adminClient();
+  let { data, error } = await db.rpc('apply_payment_card', { ...args, p_card: card });
+  // Database not updated for auto-renew yet: credit the payment the old way.
+  if (error && /apply_payment_card|PGRST202|Could not find the function/i.test(`${error.code} ${error.message}`)) {
+    ({ data, error } = await db.rpc('apply_payment', args));
+  }
   if (error) return { ok: false, reason: 'db_error', detail: error.message, tx_ref: d.tx_ref, flw_tx_id: d.id };
   return { ok: data === 'ok' || data === 'already_applied', reason: data as string, tx_ref: d.tx_ref, flw_tx_id: d.id };
 }

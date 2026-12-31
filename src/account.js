@@ -381,7 +381,8 @@ class Account {
   async refund(useId) {
     try {
       const r = await this.rpc('refund_use', { p_use_id: useId });
-      if (r.email) this.status = r;
+      // refund_use answers with the plain account status: keep this device's and auto-renew details.
+      if (r.email) this.status = { ...this.status, ...r };
     } catch (e) { console.error('refund failed', e.message); }
   }
 
@@ -401,13 +402,30 @@ class Account {
     return { currency, amount, label };
   }
 
-  /** Creates a Flutterwave checkout and returns its link. */
-  async createPayment() {
+  /**
+   * Creates a Flutterwave checkout and returns its link. autoRenew: the customer ticked "Renew
+   * automatically", so a card payment saves the card and Premium renews by itself every 30 days.
+   */
+  async createPayment(autoRenew = false) {
     const r = await this.request('/functions/v1/create-payment', {
-      body: { device_id: this.device.id, country: this.country() },
+      body: { device_id: this.device.id, country: this.country(), auto_renew: autoRenew === true },
     });
     if (!r?.link) throw new AccountError('Could not start the payment. Please try again.', 'payment');
     return r.link;
+  }
+
+  /** Turns auto-renew off (the saved card is deleted) or back on. */
+  async setAutoRenew(on) {
+    let r;
+    try {
+      r = await this.rpc('set_auto_renew', { p_device_id: this.device.id, p_on: !!on });
+    } catch (e) {
+      if (e.status === 404) throw new AccountError('Auto-renew is not available yet. Please try again later.', 'not_ready');
+      throw e;
+    }
+    if (r.email) this.status = r;
+    if (!r.ok) throw new AccountError(r.message || 'Could not change auto-renew. Please try again.', r.error || 'auto_renew');
+    return r;
   }
 
   /**

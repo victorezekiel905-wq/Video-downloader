@@ -58,12 +58,17 @@ Deno.serve(async (req) => {
   // The price and currency are decided here on the server; nothing the app sends can change them.
   const txRef = `SC-${crypto.randomUUID()}`;
   const live = !testMode();
-  let { error: insertError } = await admin.from('payments').insert({
-    tx_ref: txRef, user_id: user.id, amount, currency, live,
-  });
-  // Database not updated yet (no "live" column): record the checkout without it rather than fail.
+  // Auto-renew only when the customer chose it in the app (older apps never ask, so never renew).
+  const autoRenew = body?.auto_renew === true;
+  const country = String(body?.country ?? '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || null;
+  const base = { tx_ref: txRef, user_id: user.id, amount, currency };
+  let { error: insertError } = await admin.from('payments').insert({ ...base, live, kind: 'checkout', country, auto_renew: autoRenew });
+  // Database not updated yet (missing columns): record the checkout with what it has rather than fail.
+  if (insertError && /column|schema cache/i.test(insertError.message)) {
+    ({ error: insertError } = await admin.from('payments').insert({ ...base, live }));
+  }
   if (insertError && /live/.test(insertError.message)) {
-    ({ error: insertError } = await admin.from('payments').insert({ tx_ref: txRef, user_id: user.id, amount, currency }));
+    ({ error: insertError } = await admin.from('payments').insert(base));
   }
   if (insertError) return json({ error: 'db_error', detail: insertError.message }, 500);
 
@@ -80,7 +85,9 @@ Deno.serve(async (req) => {
       customer: { email: user.email },
       customizations: {
         title: 'Swift Cipher Premium',
-        description: 'Unlimited downloads for 30 days',
+        description: autoRenew
+          ? 'Unlimited downloads for 30 days. Paid by card, it renews every 30 days; turn it off anytime in the app.'
+          : 'Unlimited downloads for 30 days',
       },
       meta: { user_id: user.id, country: String(body?.country ?? '') },
     }),
@@ -89,5 +96,5 @@ Deno.serve(async (req) => {
   if (!res.ok || flw?.status !== 'success' || !flw?.data?.link) {
     return json({ error: 'payment_init_failed', detail: flw?.message ?? `HTTP ${res.status}` }, 502);
   }
-  return json({ link: flw.data.link, tx_ref: txRef, currency, amount, mode: live ? 'live' : 'test' });
+  return json({ link: flw.data.link, tx_ref: txRef, currency, amount, mode: live ? 'live' : 'test', auto_renew: autoRenew });
 });
