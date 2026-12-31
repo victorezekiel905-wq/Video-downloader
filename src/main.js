@@ -455,7 +455,22 @@ async function browserCapture(url) {
 
   const w = new BrowserWindow({ show: false, width: 1280, height: 720,
     webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true,
+      // Notes stream lists the page fetches by script under disguised names (see capture-preload.js).
+      preload: path.join(__dirname, 'capture-preload.js'), nodeIntegrationInSubFrames: true,
       backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required', javascript: true, webSecurity: true } });
+  // Stream lists recognised by their content, in any frame: the best find of all (whole video, any quality).
+  const lists = new Set();
+  const collectLists = async () => {
+    if (w.isDestroyed()) return;
+    for (const f of w.webContents.mainFrame.framesInSubtree) {
+      let list = null; try { list = await f.executeJavaScript('(window.__sc && window.__sc.manifests) || []', true); } catch {}
+      for (const u of list || []) {
+        if (lists.has(u)) continue;
+        lists.add(u);
+        found.set(u, 3500 - (/\b(ads?|preroll|promo|vast)\b/i.test(u) ? 5000 : 0)); lastFound = Date.now();
+      }
+    }
+  };
   w.webContents.setAudioMuted(true);
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   let loaded = false;
@@ -477,6 +492,7 @@ async function browserCapture(url) {
     while (Date.now() - start < 20000) {
       if (kicks < 4 && Date.now() - start > kicks * 3000) { kick(); kicks++; }
       await new Promise((r) => setTimeout(r, 500));
+      await collectLists();
       if (found.size && Date.now() - lastFound > 2500) break; // got it, and nothing new for 2.5 s
       // A video is plainly playing but no file shows up (streamed in pieces): stop waiting, it can be recorded.
       if (!found.size && Date.now() - start > 5000 && !w.isDestroyed()) {
@@ -485,6 +501,7 @@ async function browserCapture(url) {
         if (playSeen >= 3) break;
       }
     }
+    await collectLists();
     const finalUrl = w.isDestroyed() ? url : (w.webContents.getURL() || url);
     const title = w.isDestroyed() ? '' : w.getTitle();
     // Is a video actually playing somewhere on the page (any frame)? Then it can at least be recorded.
@@ -507,9 +524,13 @@ async function browserCapture(url) {
           Math.round(c.expirationDate || (Date.now() / 1000 + 86400)), c.name, c.value].join('\t')).join('\n') + '\n');
       }
     } catch {}
-    return { media: [...found.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]).slice(0, 6), title, finalUrl, cookieFile, playing };
+    // Cookie header for checking a stream list without the engine (same cookies the page got).
+    let cookieHeader = '';
+    try { cookieHeader = (await ses.cookies.get({})).map((c) => `${c.name}=${c.value}`).join('; '); } catch {}
+    return { media: [...found.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]).slice(0, 6), title, finalUrl, cookieFile, playing,
+      lists: [...lists].filter((u) => !/\b(ads?|preroll|promo|vast)\b/i.test(u)), cookieHeader };
   } catch {
-    return { media: [], title: '', finalUrl: url, cookieFile: null, playing: null };
+    return { media: [], title: '', finalUrl: url, cookieFile: null, playing: null, lists: [], cookieHeader: '' };
   } finally {
     if (!w.isDestroyed()) w.destroy();
     ses.clearStorageData().catch(() => {});
@@ -789,6 +810,26 @@ function recordProc({ pageUrl, title, kind, outDir, tmp }) {
   return p;
 }
 
+// Checks a stream list found in a page in well under a second, without starting the engine (which takes
+// 5-12 s on some computers): it must really be a list of video pieces, and not copy-protected (DRM can't
+// be saved by anyone). Returns 'ok', 'drm' or null (couldn't tell: let the engine look at it).
+async function checkList(u, referer, cookieHeader) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await fetch(u, { signal: ctl.signal, redirect: 'follow',
+      headers: { 'User-Agent': BROWSER_UA, Referer: referer, ...(cookieHeader ? { Cookie: cookieHeader } : {}) } });
+    if (!res.ok) return null;
+    const t = (await res.text()).slice(0, 200000);
+    if (/^\s*#EXTM3U/.test(t)) {
+      if (/#EXT-X-(SESSION-)?KEY:[^\n]*(SAMPLE-AES|KEYFORMAT="(?!identity")|widevine|playready|streamingkeydelivery|skd:)/i.test(t)) return 'drm';
+      return /#EXTINF|#EXT-X-STREAM-INF/.test(t) ? 'ok' : null;
+    }
+    if (/<MPD[\s>]/i.test(t)) return /<ContentProtection/i.test(t) ? 'drm' : 'ok';
+    return null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
 // Works out how to download a link and what it contains. Never throws.
 async function resolveInfo(url) {
   if (!/^https?:\/\//i.test(url)) return { error: "That doesn't look like a valid link. It should start with http:// or https://" };
@@ -800,9 +841,17 @@ async function resolveInfo(url) {
     // A known site said "sign in / not a bot / private": retrying the same way won't help,
     // so skip straight to opening the page in the hidden browser.
     const known = /^ERROR: \[(?!generic\])[^\]]+\]/im.test(first.stderr) && /sign in|not a bot|login|log in|cookies/i.test(first.stderr);
+    // The page loaded fine but has no video the engine understands (a site that hides its player): asking
+    // again "as a browser" gives the same answer, so skip that and open the page in the hidden browser at
+    // once, while the page is read (each engine start costs 5-12 s on some computers).
+    const unsupported = !known && /Unsupported URL/i.test(first.stderr);
+    // Was the page itself refused (bot check, sign-in, 401/403)? Only then can the page's cookies help.
+    const gated = known || /not a bot|sign in|log ?in|cookies|captcha|cloudflare|HTTP Error 40[13]/i.test(first.stderr);
+    const capEarly = unsupported ? browserCapture(url) : null;
     // Ask again as a browser and read the page itself at the same time (saves waiting for one, then the other).
     const [ri, page] = known ? [first, { title: '', finalUrl: url, media: [], frames: [] }]
-      : await Promise.all([probe(url, imp), sniffPage(url).catch(() => ({ title: '', finalUrl: url, media: [], frames: [] }))]);
+      : await Promise.all([unsupported ? Promise.resolve(first) : probe(url, imp),
+        sniffPage(url).catch(() => ({ title: '', finalUrl: url, media: [], frames: [] }))]);
     r = ri;
     if (r.code === 0) route = { target: url, extra: imp };
     else {
@@ -817,11 +866,30 @@ async function resolveInfo(url) {
       }
       let cap = null;
       if (!route) {
-        cap = await browserCapture(url);
+        cap = await (capEarly || browserCapture(url));
         if (cap.title) pageTitle = pageTitle || cap.title;
+        // A stream list the page loaded by script (found by its content): checked here without the engine,
+        // then downloaded directly, many pieces at once, at full quality. Much faster than recording.
+        for (const u of cap.lists || []) {
+          const ok = await checkList(u, cap.finalUrl, cap.cookieHeader);
+          if (ok !== 'ok') continue;
+          const host = (() => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+          const title = pageTitle || cap.title || host || 'Video';
+          routes.set(url, { target: u, title,
+            extra: ['--referer', cap.finalUrl, '--add-headers', `User-Agent:${BROWSER_UA}`, ...(cap.cookieFile ? ['--cookies', cap.cookieFile] : [])] });
+          infoCache.set(url, { type: 'video' });
+          return {
+            type: 'video', sizes: {}, title, uploader: '',
+            duration: Math.round(cap.playing?.dur || 0),
+            thumbnail: /^https?:/i.test(cap.playing?.poster || '') ? cap.playing.poster : '',
+            site: host, url,
+            heights: cap.playing?.h ? [cap.playing.h] : [],
+            hasVideo: true,
+          };
+        }
         // First choice: download the link directly (full quality, fast), now with the cookies the page
         // gave a normal visitor. This often clears "confirm you're not a bot" checks.
-        if (cap.cookieFile) {
+        if (cap.cookieFile && gated) {
           for (const extra of [['--cookies', cap.cookieFile], ['--cookies', cap.cookieFile, ...imp]]) {
             const t = await probe(url, extra);
             if (t.code === 0) { r = t; route = { target: url, extra }; break; }
@@ -1005,6 +1073,8 @@ function startDownload(opts, useId, free = false) {
   }
   const route = routes.get(opts.url);
   if (route && !route.record) args.push(...route.extra);
+  // A stream found inside a page has no real name of its own ("stream", "index"): use the page's title.
+  if (route?.title && !opts.playlist) args.push('-o', `${safeName(route.title)}.%(ext)s`);
   // The video was looked up a moment ago: reuse those details (saves the engine a second lookup, often
   // 5-10 s). Video links expire after a while, so only within 20 minutes.
   const known = infoCache.get(opts.url);
