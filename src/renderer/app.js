@@ -405,7 +405,8 @@ function renderAccount(state) {
       ? `Premium ended ${fmtDate(s.sub_expires_at)}`
       : s.device_trial_used ? 'No free downloads on this computer'
       : s.trial_hold === 'virtual' ? 'No free downloads on virtual machines'
-      : s.trial_hold === 'network' ? 'Free downloads not ready yet'
+      : s.trial_hold === 'network' ? 'No free downloads on this internet connection'
+      : s.trial_hold === 'update' ? 'Update Swift Cipher to get free downloads'
       : s.trial_hold ? 'Setting up free downloads…'
       : `${s.free_left} of ${s.free_limit} free downloads left`;
     acct.topSub.textContent = s.sub_expires_at ? 'Renew' : 'Go Premium';
@@ -711,12 +712,15 @@ async function loadAdmin() {
       flag.title = `Uses a device first used by ${a.device_owner || 'a deleted account'}. No free downloads there: must pay.`;
       st.append(' ', flag);
     }
-    if (a.trial_hold === 'virtual' || a.trial_hold === 'network') {
-      // No free trial yet: on a virtual machine / emulator / rooted phone, or too many new accounts on one connection.
-      const flag = el('span', 'tag warn flag', a.trial_hold === 'virtual' ? 'Virtual machine' : 'Busy connection');
-      flag.title = a.trial_hold === 'virtual'
-        ? 'Signed up on a virtual machine, emulator or rooted phone: no free downloads there, must pay.'
-        : 'Too many new free accounts on the same internet connection: free downloads wait until later or another connection.';
+    const HOLD_TAG = {
+      virtual: ['Virtual machine', 'Signed up on a virtual machine, emulator or rooted phone: no free downloads there, must pay.'],
+      network: ['Connection limit', 'This internet connection already used its new-account free trials: no free downloads, must pay.'],
+      update: ['Old app', 'Signed up on an app older than 0.1.3: no free downloads until they update, or pay.'],
+    };
+    if (HOLD_TAG[a.trial_hold]) {
+      // No free trial for this new account (see SETUP-PAYMENTS.md, "Limits to know").
+      const flag = el('span', 'tag warn flag', HOLD_TAG[a.trial_hold][0]);
+      flag.title = HOLD_TAG[a.trial_hold][1];
       st.append(' ', flag);
     }
     const until = el('td', 'small', state === 'active' ? fmtDate(a.sub_expires_at)

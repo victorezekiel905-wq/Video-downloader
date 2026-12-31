@@ -8,27 +8,27 @@
 --     "new" device with the same disk is still recognised. (Only for new devices: a computer that
 --     already had its free trial is never re-judged by these IDs, so a serial that two computers
 --     happen to share can't take an existing customer's free downloads away.)
---  3. The one check a faked or modified app can't skip: the internet connection. At most
---     3 new free trials per connection per day and 10 per 30 days (both in public.trial_rules).
---     Above that, the new account's free downloads wait: they unlock by themselves later, or on
---     another connection. Mobile networks put many people behind one address, so the limits are
---     generous; change them with:  update public.trial_rules set per_network_day = 5;
+--  3. The one check a faked or modified app can't skip: the internet connection. At most 3 new free
+--     trials per internet connection, FOR GOOD. No daily, monthly or yearly reset, and waiting never
+--     unlocks anything. Change the number with:  update public.trial_rules set per_network_total = 1;
 --     The address is read from Cloudflare's cf-connecting-ip header (set by Supabase's edge, not by
 --     the caller), else the LAST x-forwarded-for entry (the one Supabase's proxy adds). The first
 --     x-forwarded-for entry is ignored on purpose: callers can write anything there. Only a hash
 --     of the address is stored.
---  4. These rules apply to an account's FIRST free trial only. An account that already has its
+--  4. A new account on an OLD app (before 0.1.3, without the virtual-machine check) gets no free
+--     downloads until it updates, so an old copy can't be used to get around rule 1.
+--  5. These rules apply to an account's FIRST free trial only. An account that already has its
 --     trial can sign in on its 2nd and 3rd device as before (its 7 free downloads are shared).
---  5. The admin dashboard's "Flagged" list now also shows accounts held back by these rules.
+--     The 7 free downloads themselves never reset: 7 in total per account, once per device.
+--  6. The admin dashboard's "Flagged" list now also shows accounts held back by these rules.
 --
--- Run after 20261230000000_device_trial.sql. Safe to run more than once. Older apps keep working
--- (they don't send the new checks, so for them only the connection limit applies).
+-- Run after 20261230000000_device_trial.sql. Safe to run more than once.
 
 -- ---------------------------------------------------------------- 1. storage
 
 alter table public.devices add column if not exists extra_idents text[];   -- 'x:'||hash of disk / BIOS / board serials
 alter table public.devices add column if not exists env jsonb;             -- what the app saw: {"virtual":true,"signs":[...]}
-alter table public.devices add column if not exists trial_hold text;       -- 'virtual' | 'network' | null
+alter table public.devices add column if not exists trial_hold text;       -- 'virtual' | 'network' | 'update' | null
 
 create table if not exists public.trial_networks (
   id         bigserial primary key,
@@ -40,10 +40,14 @@ create index if not exists trial_networks_net_idx on public.trial_networks (net,
 
 create table if not exists public.trial_rules (
   id                boolean primary key default true check (id),   -- exactly one row
-  per_network_day   integer not null default 3,
-  per_network_month integer not null default 10,
-  block_virtual     boolean not null default true
+  per_network_total integer not null default 3,     -- new free trials per internet connection, for good
+  block_virtual     boolean not null default true,  -- no free trial on virtual machines / emulators / rooted phones
+  require_app_check boolean not null default true   -- no free trial for apps older than 0.1.3
 );
+alter table public.trial_rules add column if not exists per_network_total integer not null default 3;
+alter table public.trial_rules add column if not exists require_app_check boolean not null default true;
+alter table public.trial_rules drop column if exists per_network_day;      -- no time windows
+alter table public.trial_rules drop column if exists per_network_month;
 insert into public.trial_rules default values on conflict do nothing;
 
 alter table public.trial_networks enable row level security;
@@ -121,7 +125,8 @@ create or replace function public._hold_message(p_hold text)
 returns text language sql immutable as $$
   select case p_hold
     when 'virtual' then 'Free downloads are not available on virtual machines, emulators or rooted phones. Subscribe to download here, or use Swift Cipher on a regular computer or phone.'
-    when 'network' then 'Too many new accounts got free downloads on this internet connection recently. Your free downloads will unlock by themselves later, or on another internet connection. Subscribe to download now.'
+    when 'network' then 'The free downloads for this internet connection have already been used by other accounts. Subscribe to download.'
+    when 'update'  then 'Please update Swift Cipher from the website to get your free downloads, or subscribe to download now.'
     when 'pending' then 'Your free downloads are being set up. Please try again in a moment.'
   end
 $$;
@@ -151,16 +156,16 @@ begin
   end if;
 
   select * into v_rules from public.trial_rules limit 1;
-  if coalesce(v_rules.block_virtual, true)
+  if coalesce(v_rules.require_app_check, true) and v_d.env is null then
+    v_hold := 'update';                                    -- app older than 0.1.3: no virtual-machine check
+  elsif coalesce(v_rules.block_virtual, true)
      and (coalesce((v_d.env ->> 'virtual')::boolean, false) or coalesce((v_d.env ->> 'rooted')::boolean, false)) then
     v_hold := 'virtual';
   else
+    -- Free trials already given on this internet connection, ever (no time window).
     v_net := public._client_net();
-    if v_net is not null and (
-         (select count(*) from public.trial_networks t
-           where t.net = v_net and t.created_at > now() - interval '1 day')   >= coalesce(v_rules.per_network_day, 3)
-      or (select count(*) from public.trial_networks t
-           where t.net = v_net and t.created_at > now() - interval '30 days') >= coalesce(v_rules.per_network_month, 10)) then
+    if v_net is not null and
+       (select count(*) from public.trial_networks t where t.net = v_net) >= coalesce(v_rules.per_network_total, 3) then
       v_hold := 'network';
     end if;
   end if;
@@ -177,7 +182,8 @@ begin
 end
 $$;
 
--- Claims now and then if the account has no trial yet (a 'network' hold may have expired).
+-- Claims if the account has no trial yet and now qualifies (e.g. it updated an old app). Waiting never
+-- qualifies anyone: the connection count only goes up.
 create or replace function public._claim_if_needed(p_uid uuid, p_device_id text)
 returns void language plpgsql security definer set search_path = public as $$
 begin

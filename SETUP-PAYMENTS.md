@@ -4,7 +4,7 @@ How the system works:
 
 - A user creates an account with their **email and a password** and goes straight into the app. There's no email code and no email setup.
 - **One free trial per device, for good.** The first account on a computer or phone gets that device's 7 free downloads. Another email can sign in on the same device, but gets **no free downloads there**: it goes straight to the payment window, and the admin dashboard flags it (**Flagged: shared device**). The app says which email used the device's free downloads, for example `v***@gmail.com`. Deleting accounts, freeing devices or reinstalling never gives a device a second free trial.
-- **No free-trial farming.** New accounts get **no free downloads on virtual machines, emulators or rooted phones**, though they can still pay. A computer whose IDs were faked is still recognised by its disk, BIOS and motherboard serial numbers. At most **3 new free trials per internet connection per day** (and 10 per 30 days). Above that, the new account's free downloads wait and unlock by themselves later, or on another connection. The dashboard flags these accounts (**Virtual machine**, **Busy connection**). See "Limits to know".
+- **No free-trial farming.** New accounts get **no free downloads on virtual machines, emulators or rooted phones**, though they can still pay. A computer whose IDs were faked is still recognised by its disk, BIOS and motherboard serial numbers. At most **3 new free trials per internet connection, for good**: no daily or monthly reset, and waiting never unlocks anything. A new account on an **old app version** (before 0.1.3) gets no free downloads until it updates. The dashboard flags these accounts (**Virtual machine**, **Connection limit**, **Old app**). The 7 free downloads themselves are 7 in total, never reset: the 8th always asks for payment, whether the 7 took five minutes or a year. See "Limits to know".
 - Forgotten password: the user can set a new one on the computer or phone where the account was first used. Anywhere else, you set a new one for them in the admin panel (**Set password**).
 - Each account gets **exactly 7 free downloads**. The 8th asks for payment. A failed or cancelled download is given back only if nothing finished downloading (at most 3 times per account).
 - After that, the user pays monthly through Flutterwave. Each payment adds 30 days. Nothing renews automatically: when the 30 days end, Premium closes at once and the payment window opens. Paying again opens it at once.
@@ -152,8 +152,9 @@ Notes:
   - Counts you can click to list those accounts: **All accounts, Active Premium, Expired, Paying customers, Free trial, Trial used up** (must pay now), **Unlimited, Stopped, Flagged**. Flagged accounts carry a tag:
     - **Shared device:** a second email on a computer or phone whose free trial another account used. Hover the tag to see which account.
     - **Virtual machine:** signed up on a virtual machine, emulator or rooted phone.
-    - **Busy connection:** too many new free accounts on the same internet connection.
-    - The Virtual machine and Busy connection tags disappear once the account pays.
+    - **Connection limit:** the internet connection had already given its 3 new-account free trials.
+    - **Old app:** signed up on an app older than 0.1.3.
+    - These three tags disappear once the account pays.
   - **Money received** (Live payments only): last 30 days and in total.
   - Each account shows its status, Premium end date, free downloads used, devices (Windows/Android), payments and when it was last used.
   - **Payments** tab: every checkout (Waiting/Paid, Test/Live), and whether payments are set up right: Live or Test mode, secret key accepted, webhook secret set, and the last notice received from Flutterwave.
@@ -194,7 +195,8 @@ select email, device_owner, state from _admin_rows() where shared_device order b
 select email, trial_hold, state from _admin_rows() where trial_hold is not null order by created_at desc;
 
 -- Change the anti-farming limits (new free trials per internet connection; virtual machines on/off):
-update trial_rules set per_network_day = 3, per_network_month = 10, block_virtual = true;
+-- (per_network_total = new free trials per internet connection, for good; 1 is the strictest)
+update trial_rules set per_network_total = 3, block_virtual = true, require_app_check = true;
 
 -- Recent payments:
 select * from payments order by created_at desc limit 50;
@@ -209,8 +211,9 @@ select * from payments order by created_at desc limit 50;
 - **One free trial per device.** A device is recognised by its machine ID, MAC address **and** hardware ID: the motherboard UUID on Windows, the Widevine ID on Android. Matching any one of them is enough, so reinstalling Windows, a factory reset or changing the MAC doesn't give new free downloads. Another email on the same device can sign in and pay, but never gets that device's free downloads, and is flagged in the dashboard.
 - **Faked device IDs:** a "new" Windows computer is also matched by its system disk, BIOS and motherboard serial numbers (placeholders such as "To be filled by O.E.M." are ignored). Tools that fake the machine ID, MAC and motherboard UUID rarely change all of these. A computer that already had its free trial is never re-judged by these extra serials, so a serial two computers happen to share can't take an existing customer's free downloads away.
 - **Virtual machines and emulators:** a new account on VMware, VirtualBox, Hyper-V / Windows Sandbox, QEMU/KVM, Parallels or a cloud PC, or on an Android emulator (Android Studio, BlueStacks, Nox, MEmu, LDPlayer, MuMu, Genymotion) or a rooted phone (Magisk, SuperSU, KernelSU, Xposed/LSPosed), gets no free downloads. Paying works there as usual. Chromebooks are not counted as emulators. Turn this off with `update trial_rules set block_virtual = false;`.
-- **One internet connection:** at most 3 new free trials a day and 10 per 30 days on the same connection (an IPv6 home network counts as one). **This is the check a modified app can't skip,** because the server sees the connection itself: the address comes from Cloudflare's header and the address Supabase's proxy adds, never from what the caller writes. Only a hash of the address is stored. Mobile networks put many people behind one address, so the limits are generous. A customer over the limit isn't refused: their free downloads unlock by themselves later, or on another connection, and they can pay at once.
-- The three rules above (faked IDs, virtual machines, one connection) apply only to an account's **first** free trial. An account that already has it can add its 2nd and 3rd device anywhere (its 7 free downloads are shared across them).
+- **One internet connection:** at most 3 new free trials on the same connection, **for good** (an IPv6 home network counts as one). There is no daily, monthly or yearly reset, and waiting never unlocks anything. **This is the check a modified app can't skip,** because the server sees the connection itself: the address comes from Cloudflare's header and the address Supabase's proxy adds, never from what the caller writes. Only a hash of the address is stored. Set it to 1 for the strictest rule (`update trial_rules set per_network_total = 1;`). Be aware: mobile networks put many people behind one address, so a strict limit can also deny the free trial to genuine new customers who share it. They see the payment window instead.
+- **Old app versions:** a new account on an app older than 0.1.3 (which has no virtual-machine check) gets no free downloads until it updates. Accounts that already had their free trial are not affected.
+- The four rules above (faked IDs, virtual machines, one connection, old apps) apply only to an account's **first** free trial. An account that already has it can add its 2nd and 3rd device anywhere (its 7 free downloads are shared across them).
 - **At most 3 devices per account,** so one paid account can't be shared around. The admin **Free devices** button handles customers who change computers.
 - **Refunds for failed or cancelled downloads:** at most 3 in an account's lifetime. Nothing is refunded if any file was saved, and unfinished pieces are deleted.
 - **Premium:**

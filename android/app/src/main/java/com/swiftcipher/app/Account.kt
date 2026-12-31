@@ -39,7 +39,7 @@ data class AccountStatus(
     val deviceTrialUsed: Boolean = false,
     /** That other account's email, masked (e.g. "j***@gmail.com"). */
     val deviceOwner: String? = null,
-    /** No free trial yet: "virtual" (emulator / rooted phone), "network" (too many new accounts on this connection). */
+    /** No free trial: "virtual" (emulator / rooted phone), "network" (this connection's new-account trials are used up). */
     val trialHold: String? = null,
     /** The server's explanation of [trialHold], shown in the payment window. */
     val trialMessage: String? = null,

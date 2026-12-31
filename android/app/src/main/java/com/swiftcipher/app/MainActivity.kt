@@ -311,7 +311,8 @@ class MainActivity : AppCompatActivity() {
                     s.subExpiresAt != null && s.freeLeft == 0 -> "Premium ended ${formatDate(s.subExpiresAt)}"
                     s.deviceTrialUsed -> "No free downloads on this phone"
                     s.trialHold == "virtual" -> "No free downloads on emulators or rooted phones"
-                    s.trialHold == "network" -> "Free downloads not ready yet"
+                    s.trialHold == "network" -> "No free downloads on this internet connection"
+                    s.trialHold == "update" -> "Update Swift Cipher to get free downloads"
                     s.trialHold != null -> "Setting up free downloads…"
                     else -> "${s.freeLeft} of ${s.freeLimit} free downloads left"
                 }
