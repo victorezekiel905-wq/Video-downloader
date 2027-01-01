@@ -265,8 +265,8 @@ function registerIpc() {
   ipcMain.handle('account-reset-password', wrap((_e, email, password) => account.resetPassword(email, password)));
   ipcMain.handle('account-sign-out', wrap(() => account.signOut()));
   ipcMain.handle('account-refresh', wrap(() => account.refreshStatus()));
-  ipcMain.handle('account-subscribe', wrap(async (_e, autoRenew) => {
-    const link = await account.createPayment(autoRenew === true);
+  ipcMain.handle('account-subscribe', wrap(async (_e, autoRenew, months) => {
+    const link = await account.createPayment(autoRenew === true, months);
     // Only ever open Flutterwave's own checkout pages.
     if (!/^https:\/\/([a-z0-9-]+\.)*flutterwave\.com\//i.test(link)) throw new Error('Unexpected payment link.');
     await shell.openExternal(link);

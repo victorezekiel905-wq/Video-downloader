@@ -1,5 +1,6 @@
-// Starts a Flutterwave checkout for one month of Swift Cipher Premium and returns the payment link.
-// Price depends on the user's country: ₦1,499 in Nigeria, US$1.07 elsewhere (see public.prices).
+// Starts a Flutterwave checkout for Swift Cipher Premium (1, 3, 6 or 12 months) and returns the payment link.
+// Monthly price depends on the user's country: ₦1,499 in Nigeria, US$1.07 elsewhere (see public.prices);
+// a longer plan costs that times the number of months.
 // The app opens the link in the browser; Flutterwave then calls flutterwave-webhook.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { adminClient, currencyFor, env, FLW_API, json, priceFor, publishableKey, testMode } from '../_shared/flutterwave.ts';
@@ -29,8 +30,10 @@ Deno.serve(async (req) => {
 
   const body = await req.json().catch(() => ({}));
   const currency = currencyFor(body?.country);
+  // Plan length: 1, 3, 6 or 12 months (older apps send nothing: 1 month). Price = monthly price x months.
+  const months = [1, 3, 6, 12].includes(Number(body?.months)) ? Number(body.months) : 1;
   let amount: number;
-  try { amount = await priceFor(currency); } catch (e) { return json({ error: 'no_price', detail: String(e) }, 500); }
+  try { amount = Math.round((await priceFor(currency)) * months * 100) / 100; } catch (e) { return json({ error: 'no_price', detail: String(e) }, 500); }
 
   const admin = adminClient();
   await admin.from('accounts').upsert(
@@ -62,8 +65,12 @@ Deno.serve(async (req) => {
   const autoRenew = body?.auto_renew === true;
   const country = String(body?.country ?? '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || null;
   const base = { tx_ref: txRef, user_id: user.id, amount, currency };
-  let { error: insertError } = await admin.from('payments').insert({ ...base, live, kind: 'checkout', country, auto_renew: autoRenew });
+  let { error: insertError } = await admin.from('payments').insert({ ...base, live, kind: 'checkout', country, auto_renew: autoRenew, months });
   // Database not updated yet (missing columns): record the checkout with what it has rather than fail.
+  // But never sell a longer plan the database can't record: it would only add 30 days.
+  if (insertError && /column|schema cache/i.test(insertError.message) && months > 1) {
+    return json({ error: 'plans_not_ready', message: 'Longer plans are not available yet. Please choose 1 month.' }, 409);
+  }
   if (insertError && /column|schema cache/i.test(insertError.message)) {
     ({ error: insertError } = await admin.from('payments').insert({ ...base, live }));
   }
@@ -85,9 +92,9 @@ Deno.serve(async (req) => {
       customer: { email: user.email },
       customizations: {
         title: 'Swift Cipher Premium',
-        description: autoRenew
-          ? 'Unlimited downloads for 30 days. Paid by card, it renews every 30 days; turn it off anytime in the app.'
-          : 'Unlimited downloads for 30 days',
+        description: `Unlimited downloads for ${PLAN_NAME[months]}` + (autoRenew
+          ? `. Paid by card, it renews every ${PLAN_EVERY[months]}; turn it off anytime in the app.`
+          : ''),
       },
       meta: { user_id: user.id, country: String(body?.country ?? '') },
     }),
@@ -96,5 +103,8 @@ Deno.serve(async (req) => {
   if (!res.ok || flw?.status !== 'success' || !flw?.data?.link) {
     return json({ error: 'payment_init_failed', detail: flw?.message ?? `HTTP ${res.status}` }, 502);
   }
-  return json({ link: flw.data.link, tx_ref: txRef, currency, amount, mode: live ? 'live' : 'test', auto_renew: autoRenew });
+  return json({ link: flw.data.link, tx_ref: txRef, currency, amount, months, mode: live ? 'live' : 'test', auto_renew: autoRenew });
 });
+
+const PLAN_NAME: Record<number, string> = { 1: '30 days', 3: '3 months', 6: '6 months', 12: '1 year' };
+const PLAN_EVERY: Record<number, string> = { 1: '30 days', 3: '3 months', 6: '6 months', 12: 'year' };

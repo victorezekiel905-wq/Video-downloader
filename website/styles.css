@@ -113,6 +113,8 @@ section h2 { font-size: clamp(24px, 3.5vw, 34px); letter-spacing: -0.01em; text-
 .faq details { border-bottom: 1px solid var(--border); padding: 16px 0; }
 .faq summary { cursor: pointer; font-weight: 600; font-size: 17px; }
 .faq details p { color: var(--muted); margin: 10px 0 0; }
+.faq details ul { color: var(--muted); margin: 8px 0 0; padding-left: 20px; }
+.faq details li { margin: 2px 0; }
 
 .footer { padding-top: 48px; padding-bottom: 40px; text-align: center; font-size: 14px; color: var(--muted); }
 .footer p { max-width: 640px; margin: 0 auto 8px; }

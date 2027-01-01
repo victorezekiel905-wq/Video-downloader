@@ -558,11 +558,10 @@ function openPaywall(limitReached) {
       ? `Your Premium ended on ${fmtDate(s.sub_expires_at)}. Renew to keep downloading.`
       : "You've used your 7 free downloads. Subscribe to keep downloading."
     : s && s.subscribed
-      ? `Premium is active until ${fmtDate(s.sub_expires_at)}. Paying again adds 30 more days.`
-      : 'Unlimited downloads for a month.';
-  const price = (accountState && accountState.price) || { currency: 'USD', label: '$1.07' };
-  $('payPrice').textContent = price.label;
-  acct.payBtn.textContent = s && s.auto_renew && s.subscribed ? `Pay ${price.label} now for 30 more days` : `Subscribe for ${price.label}`;
+      ? `Premium is active until ${fmtDate(s.sub_expires_at)}. Paying again adds the new plan on top.`
+      : 'Unlimited downloads. Choose how long.';
+  const price = (accountState && accountState.price) || { currency: 'USD', amount: 1.07, label: '$1.07' };
+  renderPlans(s, price);
   renderRenew(s, price);
   $('payMethods').textContent = price.currency === 'NGN'
     ? 'Pay by card, bank transfer or USSD (Flutterwave)'
@@ -571,6 +570,58 @@ function openPaywall(limitReached) {
   acct.payWaiting.classList.add('hidden');
   acct.payBtn.disabled = false;
   acct.pay.classList.remove('hidden');
+}
+
+// ---- plans: 1, 3, 6 or 12 months; price = monthly price x months (the server sets the real charge) ----
+const PLANS = [
+  { months: 1, name: '1 month', span: '30 days', every: '30 days' },
+  { months: 3, name: '3 months', span: '3 months', every: '3 months' },
+  { months: 6, name: '6 months', span: '6 months', every: '6 months' },
+  { months: 12, name: '1 year', span: '1 year', every: 'year' },
+];
+let payMonths = 1;
+const planOf = (m) => PLANS.find((p) => p.months === m) || PLANS[0];
+function planPrice(price, months) {
+  const amount = Math.round(Number(price.amount ?? 1.07) * months * 100) / 100;
+  return price.currency === 'NGN'
+    ? `₦${amount.toLocaleString('en-NG', { maximumFractionDigits: 0 })}`
+    : `$${amount.toFixed(2)}`;
+}
+
+// The plan buttons appear only when the server sells plans (status.plans); otherwise 1 month as before.
+function renderPlans(s, price) {
+  const offered = s && Array.isArray(s.plans) ? PLANS.filter((p) => s.plans.includes(p.months)) : [];
+  if (!offered.some((p) => p.months === payMonths)) payMonths = 1;
+  const box = $('payPlans');
+  box.replaceChildren();
+  box.classList.toggle('hidden', offered.length < 2);
+  for (const p of offered) {
+    const b = el('button', 'plan');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.dataset.months = String(p.months);
+    b.append(el('strong', '', p.name), el('span', '', planPrice(price, p.months)));
+    b.addEventListener('click', () => { payMonths = p.months; updatePlanUI(s, price); });
+    box.append(b);
+  }
+  updatePlanUI(s, price);
+}
+
+function updatePlanUI(s, price) {
+  const p = planOf(payMonths);
+  for (const b of $('payPlans').children) {
+    const on = Number(b.dataset.months) === payMonths;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+  const label = planPrice(price, p.months);
+  $('payPrice').textContent = label;
+  $('payPer').textContent = p.months === 1 ? '/ month' : `/ ${p.name}`;
+  $('payPerk1').textContent = `Unlimited downloads for ${p.span}`;
+  $('payRenewEvery').textContent = `every ${p.every}`;
+  acct.payBtn.textContent = s && s.auto_renew && s.subscribed
+    ? `Pay ${label} now for ${p.span} more`
+    : `Subscribe for ${label}${p.months === 1 ? '' : ` (${p.name})`}`;
 }
 
 // Auto-renew in the payment window: the choice before paying, or the saved card (and any problem).
@@ -588,7 +639,7 @@ function renderRenew(s, price) {
     $('payRenewText').textContent = paused
       ? `Auto-renew is paused for ${card}.`
       : s.subscribed
-        ? `Auto-renew is on: ${card} will be charged ${price.label} on ${fmtDate(s.sub_expires_at)} for 30 more days.`
+        ? `Auto-renew is on: ${card} will be charged ${planPrice(price, s.renew_months || 1)} on ${fmtDate(s.sub_expires_at)} for ${planOf(s.renew_months || 1).span} more.`
         : s.renew_problem ? `Auto-renew is on with ${card}.`
         : `Auto-renew is on: we are renewing Premium with ${card}.`;
   }
@@ -604,8 +655,9 @@ async function changeAutoRenew(on) {
   renderAccount(r.account);
   if (!r.ok) { acct.payError.textContent = r.error; return; }
   const s = r.account.status;
-  renderRenew(s, (accountState && accountState.price) || { currency: 'USD', label: '$1.07' });
-  acct.payBtn.textContent = `Subscribe for ${((accountState && accountState.price) || { label: '$1.07' }).label}`;
+  const price = (accountState && accountState.price) || { currency: 'USD', amount: 1.07, label: '$1.07' };
+  renderRenew(s, price);
+  updatePlanUI(s, price);
   toast(on ? 'Auto-renew is on again. We will try your card shortly.' : 'Auto-renew is off and your card was removed.');
   if (on) checkPayment(false, true);
 }
@@ -639,7 +691,7 @@ acct.payBtn.addEventListener('click', async () => {
   // Ticked box, or auto-renew already on (a new card payment then replaces the saved card).
   const autoRenew = !!(st && st.auto_renew_supported &&
     (st.auto_renew || (!$('payRenewChoice').classList.contains('hidden') && $('payRenewBox').checked)));
-  const r = await window.api.subscribe(autoRenew);
+  const r = await window.api.subscribe(autoRenew, payMonths);
   if (!r.ok) { acct.payBtn.disabled = false; acct.payError.textContent = r.error; return; }
   acct.payWaiting.classList.remove('hidden');
   clearInterval(payPoll);
@@ -838,7 +890,7 @@ async function loadPayments() {
       p.status === 'paid' ? 'Paid' : p.status === 'failed' ? 'Declined' : 'Waiting'));
     if (p.kind === 'renewal') st.append(' ', el('span', 'tag', 'Auto-renew'));
     tr.append(el('td', 'small', fmtDateTime(p.created_at)), el('td', 'email', p.email || '—'),
-      el('td', 'small', fmtMoney(p.currency, p.amount)), st,
+      el('td', 'small', fmtMoney(p.currency, p.amount) + (p.months > 1 ? ` · ${p.months === 12 ? '1 year' : `${p.months} months`}` : '')), st,
       el('td', 'small', p.paid_at ? fmtDateTime(p.paid_at) : '—'),
       el('td', 'small', p.live === false ? 'Test' : p.live === true ? 'Live' : '—'));
     admin.payRows.append(tr);

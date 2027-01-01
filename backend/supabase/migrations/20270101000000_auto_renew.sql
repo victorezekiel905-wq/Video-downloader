@@ -11,12 +11,21 @@
 --   * The customer can turn auto-renew off at any time in the app; that deletes the saved card.
 --   * Bank transfer and USSD payments give no card token, so they don't renew automatically.
 --   * Payments made with older apps (which didn't show the auto-renew choice) never renew.
+--
+-- Plans: the customer picks 1, 3, 6 or 12 months. Price = the monthly price (public.prices) x months,
+-- so changing the monthly price changes every plan. 1 month = 30 days, 3 = 90, 6 = 180, 1 year = 365.
+-- Auto-renew renews the same plan (a yearly plan renews yearly). Older apps always buy 1 month.
 
 -- ---------------------------------------------------------------- 1. tables
 
 alter table public.payments add column if not exists kind       text    not null default 'checkout'; -- 'checkout' | 'renewal'
 alter table public.payments add column if not exists country    text;                                -- the customer's country (for the card charge)
 alter table public.payments add column if not exists auto_renew boolean not null default false;      -- customer chose auto-renew at checkout
+alter table public.payments add column if not exists months     integer not null default 1;          -- plan length: 1, 3, 6 or 12
+do $$ begin
+  alter table public.payments add constraint payments_months_ok check (months in (1, 3, 6, 12));
+exception when duplicate_object then null;
+end $$;
 
 create table if not exists public.saved_cards (
   user_id        uuid primary key references public.accounts(user_id) on delete cascade,
@@ -36,8 +45,41 @@ create table if not exists public.saved_cards (
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now()
 );
+alter table public.saved_cards add column if not exists months integer not null default 1;  -- plan to renew
 alter table public.saved_cards enable row level security;
 revoke all on public.saved_cards from public, anon, authenticated;
+
+-- ---------------------------------------------------------------- 1b. plan lengths
+
+create or replace function public._plan_days(p_months integer)
+returns integer language sql immutable as $$
+  select case when p_months = 12 then 365 else 30 * greatest(coalesce(p_months, 1), 1) end
+$$;
+
+-- Same checks as before; now adds the plan's length (30 / 90 / 180 / 365 days) instead of always 30.
+create or replace function public.apply_payment(p_tx_ref text, p_flw_tx_id bigint, p_amount numeric, p_currency text)
+returns text language plpgsql security definer set search_path = public as $$
+declare v_pay public.payments%rowtype;
+begin
+  select * into v_pay from public.payments where tx_ref = p_tx_ref for update;
+  if not found then return 'unknown_tx_ref'; end if;
+  if v_pay.status = 'paid' then return 'already_applied'; end if;
+  -- Must be paid in the currency the checkout was created in, and in full.
+  if upper(p_currency) <> v_pay.currency then return 'wrong_currency'; end if;
+  if p_amount < v_pay.amount then return 'underpaid'; end if;
+
+  update public.payments
+     set status = 'paid', flw_tx_id = p_flw_tx_id, paid_at = now()
+   where tx_ref = p_tx_ref;
+
+  -- The plan's length from now, or added on top of time still remaining.
+  update public.accounts
+     set sub_expires_at = greatest(coalesce(sub_expires_at, now()), now())
+                          + make_interval(days => public._plan_days(v_pay.months))
+   where user_id = v_pay.user_id;
+  return 'ok';
+end
+$$;
 
 create table if not exists public.renew_config (
   id            boolean primary key default true check (id),
@@ -64,7 +106,9 @@ returns jsonb language sql stable security definer set search_path = public as $
                           else trim(coalesce(initcap(nullif(c.brand, '')), 'Card') || ' •••• ' || coalesce(c.last4, '')) end,
     'renew_problem', case when c.stopped_reason is not null then c.stopped_reason
                           when c.failures > 0 then c.last_result end,
-    'renew_paused',  c.stopped_reason is not null)
+    'renew_paused',  c.stopped_reason is not null,
+    'renew_months',  c.months,
+    'plans',         jsonb_build_array(1, 3, 6, 12))   -- plan lengths this server sells (months)
   from (select 1) x left join public.saved_cards c on c.user_id = p_uid
 $$;
 
@@ -140,8 +184,8 @@ begin
   if v_pay.auto_renew and length(coalesce(p_card ->> 'token', '')) >= 10
      -- A renewal only refreshes a card that is still saved (the customer may have turned it off meanwhile).
      and (v_pay.kind <> 'renewal' or exists (select 1 from public.saved_cards where user_id = v_pay.user_id)) then
-    insert into public.saved_cards (user_id, token, email, currency, country, live, brand, last4, expiry, last_result)
-    values (v_pay.user_id, p_card ->> 'token',
+    insert into public.saved_cards (user_id, months, token, email, currency, country, live, brand, last4, expiry, last_result)
+    values (v_pay.user_id, coalesce(v_pay.months, 1), p_card ->> 'token',
             lower(coalesce(nullif(p_card ->> 'email', ''), (select email from public.accounts where user_id = v_pay.user_id))),
             v_pay.currency,
             coalesce(nullif(upper(v_pay.country), ''), case when v_pay.currency = 'NGN' then 'NG' else 'US' end),
@@ -149,6 +193,7 @@ begin
             left(p_card ->> 'brand', 30), left(p_card ->> 'last4', 4), left(p_card ->> 'expiry', 10), 'saved')
     on conflict (user_id) do update
        set token = excluded.token, email = excluded.email, currency = excluded.currency, country = excluded.country,
+           months = excluded.months,
            live = excluded.live, brand = coalesce(excluded.brand, public.saved_cards.brand),
            last4 = coalesce(excluded.last4, public.saved_cards.last4),
            expiry = coalesce(excluded.expiry, public.saved_cards.expiry),
@@ -180,7 +225,7 @@ begin
   select * into v_cfg from public.renew_config where id;
   if not found or not v_cfg.enabled then return v_out; end if;
   for r in
-    select c.user_id, c.token, c.email, c.currency, c.country, a.sub_expires_at
+    select c.user_id, c.token, c.email, c.currency, c.country, c.months, a.sub_expires_at
       from public.saved_cards c join public.accounts a on a.user_id = c.user_id
      where c.stopped_reason is null
        and c.live = coalesce(p_live, true)
@@ -202,15 +247,16 @@ begin
        where user_id = r.user_id;
       continue;
     end if;
-    select amount into v_amount from public.prices where currency = r.currency;
+    -- Same plan as before, at today's monthly price x months.
+    select round(amount * coalesce(r.months, 1), 2) into v_amount from public.prices where currency = r.currency;
     if v_amount is null then continue; end if;
     v_ref := 'SC-' || gen_random_uuid()::text;
-    insert into public.payments (tx_ref, user_id, amount, currency, live, kind, country, auto_renew)
-    values (v_ref, r.user_id, v_amount, r.currency, coalesce(p_live, true), 'renewal', r.country, true);
+    insert into public.payments (tx_ref, user_id, amount, currency, live, kind, country, auto_renew, months)
+    values (v_ref, r.user_id, v_amount, r.currency, coalesce(p_live, true), 'renewal', r.country, true, coalesce(r.months, 1));
     update public.saved_cards set last_try_at = now(), updated_at = now() where user_id = r.user_id;
     v_out := v_out || jsonb_build_array(jsonb_build_object(
       'tx_ref', v_ref, 'token', r.token, 'email', r.email, 'currency', r.currency,
-      'country', r.country, 'amount', v_amount));
+      'country', r.country, 'amount', v_amount, 'months', coalesce(r.months, 1)));
   end loop;
   return v_out;
 end
@@ -293,7 +339,7 @@ begin
     'server_time', now(),
     'payments', coalesce((
       select jsonb_agg(to_jsonb(t) order by t.created_at desc)
-        from (select p.tx_ref, a.email, p.amount, p.currency, p.status, p.live, p.created_at, p.paid_at, p.kind
+        from (select p.tx_ref, a.email, p.amount, p.currency, p.status, p.live, p.created_at, p.paid_at, p.kind, p.months
                 from public.payments p left join public.accounts a on a.user_id = p.user_id
                order by p.created_at desc
                limit greatest(1, least(coalesce(p_limit, 100), 500))) t), '[]'::jsonb),
@@ -314,6 +360,9 @@ $$;
 
 -- ---------------------------------------------------------------- 5. permissions
 
+revoke all on function public._plan_days(integer)                                    from public, anon, authenticated;
+revoke all on function public.apply_payment(text, bigint, numeric, text)             from public, anon, authenticated;
+grant execute on function public.apply_payment(text, bigint, numeric, text)          to service_role;
 revoke all on function public._renew_status(uuid)                                    from public, anon, authenticated;
 revoke all on function public._device_status(uuid, text)                             from public, anon, authenticated;
 revoke all on function public.set_auto_renew(text, boolean)                          from public, anon;

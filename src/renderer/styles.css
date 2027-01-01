@@ -366,6 +366,14 @@ main {
 .form-error { color: var(--danger); min-height: 18px; margin: 10px 0 0; font-size: 13px; }
 .fine { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
 
+.plans { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0 6px; }
+.plan { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 6px; border: 1.5px solid var(--border);
+  border-radius: 10px; background: var(--surface); color: var(--text); cursor: pointer; font: inherit; }
+.plan strong { font-size: 14px; }
+.plan span { font-size: 13px; color: var(--muted); }
+.plan:hover { border-color: var(--accent); }
+.plan.on { border-color: var(--accent); background: var(--accent-soft); }
+.plan.on span { color: var(--accent); font-weight: 600; }
 .price { display: flex; align-items: baseline; gap: 6px; margin: 4px 0 12px; }
 .price strong { font-size: 32px; }
 .price span { color: var(--muted); }

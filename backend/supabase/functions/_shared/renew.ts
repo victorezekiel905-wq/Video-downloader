@@ -3,7 +3,7 @@
 // Every success is verified with Flutterwave again before any days are added (verifyAndApply).
 import { adminClient, env, FLW_API, logEvent, testMode, verifyAndApply, verifyReferenceAndApply } from './flutterwave.ts';
 
-type Job = { tx_ref: string; token: string; email: string; currency: string; country: string; amount: number };
+type Job = { tx_ref: string; token: string; email: string; currency: string; country: string; amount: number; months?: number };
 type Outcome = 'renewed' | 'failed' | 'unknown';
 
 /** Turns Flutterwave's answer into words for the customer, and decides if trying again can help. */
@@ -34,7 +34,7 @@ async function chargeOne(j: Job): Promise<Outcome> {
       body: JSON.stringify({
         token: j.token, email: j.email, currency: j.currency, country: j.country,
         amount: Number(j.amount), tx_ref: j.tx_ref,
-        narration: 'Swift Cipher Premium, 30 days (auto-renew)',
+        narration: `Swift Cipher Premium, ${({ 3: '3 months', 6: '6 months', 12: '1 year' } as Record<number, string>)[Number(j.months)] ?? '30 days'} (auto-renew)`,
       }),
       signal: AbortSignal.timeout(45_000),
     });

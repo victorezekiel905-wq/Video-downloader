@@ -121,16 +121,17 @@
       <button class="modal-close" id="payClose" aria-label="Close">×</button>
       <h2 id="payTitle">Go Premium</h2>
       <p class="muted" id="payIntro">You've used your 7 free downloads.</p>
-      <div class="price"><strong id="payPrice"></strong><span>/ month</span></div>
+      <div id="payPlans" class="plans hidden" role="radiogroup" aria-label="Choose your plan"></div>
+      <div class="price"><strong id="payPrice"></strong><span id="payPer">/ month</span></div>
       <ul class="perks">
-        <li>Unlimited downloads for 30 days</li>
+        <li id="payPerk1">Unlimited downloads for 30 days</li>
         <li>Up to 4K video, MP3 and whole playlists</li>
         <li id="payMethods">Secure payment by Flutterwave</li>
       </ul>
       <!-- Auto-renew: the choice before paying, or the saved card once it is on. -->
       <label id="payRenewChoice" class="renew-choice hidden">
         <input type="checkbox" id="payRenewBox" checked>
-        <span><b>Renew automatically every 30 days</b> with the card I pay with.
+        <span><b>Renew automatically <span id="payRenewEvery">every 30 days</span></b> with the card I pay with.
           <small>Turn it off anytime here. Bank transfer and USSD payments don't renew by themselves.</small></span>
       </label>
       <div id="payRenewOn" class="renew-on hidden">

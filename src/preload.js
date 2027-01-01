@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('api', {
   resetPassword: (email, password) => ipcRenderer.invoke('account-reset-password', email, password),
   signOut: () => ipcRenderer.invoke('account-sign-out'),
   refreshAccount: () => ipcRenderer.invoke('account-refresh'),
-  subscribe: (autoRenew) => ipcRenderer.invoke('account-subscribe', autoRenew === true),
+  subscribe: (autoRenew, months) => ipcRenderer.invoke('account-subscribe', autoRenew === true, Number(months) || 1),
   setAutoRenew: (on) => ipcRenderer.invoke('account-auto-renew', on === true),
   checkPayment: () => ipcRenderer.invoke('account-check-payment'),
   adminList: (search, filter) => ipcRenderer.invoke('admin-list', search, filter),

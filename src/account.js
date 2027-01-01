@@ -406,11 +406,18 @@ class Account {
    * Creates a Flutterwave checkout and returns its link. autoRenew: the customer ticked "Renew
    * automatically", so a card payment saves the card and Premium renews by itself every 30 days.
    */
-  async createPayment(autoRenew = false) {
+  async createPayment(autoRenew = false, months = 1) {
+    const plan = [1, 3, 6, 12].includes(Number(months)) ? Number(months) : 1;
+    // A server that can't sell the plan answers with a message the customer can read.
     const r = await this.request('/functions/v1/create-payment', {
-      body: { device_id: this.device.id, country: this.country(), auto_renew: autoRenew === true },
+      body: { device_id: this.device.id, country: this.country(), auto_renew: autoRenew === true, months: plan },
     });
     if (!r?.link) throw new AccountError('Could not start the payment. Please try again.', 'payment');
+    // An older payment server ignores the plan and would sell 1 month: don't open a checkout that
+    // doesn't match what the customer picked.
+    if ((Number(r.months) || 1) !== plan) {
+      throw new AccountError('Longer plans are not available yet. Please choose 1 month.', 'plans_not_ready');
+    }
     return r.link;
   }
 
