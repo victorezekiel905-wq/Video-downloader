@@ -129,3 +129,21 @@ section h2 { font-size: clamp(24px, 3.5vw, 34px); letter-spacing: -0.01em; text-
   .btn { width: 100%; }
   .mock-thumb { width: 96px; }
 }
+
+/* help for phone visitors */
+.guide[hidden] { display: none; }
+.guide {
+  max-width: 520px; margin: 0 auto 18px; padding: 18px 20px; text-align: left;
+  border: 2px solid var(--accent); border-radius: 14px; background: var(--accent-soft);
+}
+.cta + .guide { margin: 18px auto 0; }
+.guide h2 { font-size: 18px; line-height: 1.3; letter-spacing: 0; text-align: left; margin: 0 0 8px; }
+.guide p { margin: 0 0 12px; }
+.guide ol { margin: 0 0 12px; padding-left: 22px; }
+.guide li { margin: 7px 0; }
+.guide .btn { justify-content: center; text-align: center; }
+.guide .tiny { font-size: 14px; margin: 12px 0 0; }
+.is-android #btnWindows { padding-top: 8px; padding-bottom: 8px; font-size: 15px; background: none; }
+.in-app #btnAndroid { background: var(--bg-2); border-color: var(--border); color: inherit; }
+.is-ios .cta { opacity: .55; }
+.is-ios #platformNote { color: var(--text); font-size: 16px; font-weight: 600; margin: 0 0 18px; }

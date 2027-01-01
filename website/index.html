@@ -28,6 +28,13 @@
       <p class="lead">YouTube, TikTok, Instagram, Facebook, X, SoundCloud and many more.
         Save in HD or as MP3. Your first 7 downloads are free.</p>
 
+      <div class="guide" id="openInChrome" hidden>
+        <h2>First, open this page in Chrome</h2>
+        <p>You are inside another app, and downloads often don't work here.</p>
+        <a class="btn primary" id="btnChrome" href="https://swiftcipher.org/"><span>Open in Chrome</span></a>
+        <p class="tiny">Nothing happened? Tap the menu <b>⋮</b> at the top, then <b>Open in browser</b>.</p>
+      </div>
+
       <div class="cta" id="download">
         <!-- Files are GitHub Release assets: "latest/download" always serves the newest release. -->
         <a class="btn primary" id="btnAndroid" href="https://github.com/victorezekiel905-wq/Video-downloader/releases/latest/download/SwiftCipher-android.apk">
@@ -39,7 +46,17 @@
           <span><small>Download for</small>Windows</span>
         </a>
       </div>
-      <p class="note" id="platformNote">7 free downloads · Windows 10/11 · Android 7.0 and newer</p>
+      <div class="guide" id="nextSteps" role="status" hidden>
+        <h2>Your download is starting. What to do next:</h2>
+        <ol>
+          <li>When it finishes (about 57 MB), open <b>SwiftCipher-android.apk</b> from your notifications or your <b>Downloads</b> folder.</li>
+          <li>If your phone asks, tap <b>Settings</b>, turn on <b>Allow from this source</b>, then go back.</li>
+          <li>Tap <b>Install</b>, then <b>Open</b>.</li>
+          <li>Create your account with your email and a password. Your 7 free downloads are ready.</li>
+        </ol>
+        <p class="tiny">See a warning? It appears because the app comes from our website and not Google Play. <a href="#install">Full install steps</a></p>
+      </div>
+      <p class="note" id="platformNote">7 free downloads · No card needed to start · Windows 10/11 · Android 7.0 and newer</p>
       <p class="note small">Older or low-cost Android phone and the app won't install?
         <a href="https://github.com/victorezekiel905-wq/Video-downloader/releases/latest/download/SwiftCipher-android-32bit.apk">Get the 32-bit version</a>.</p>
 
@@ -134,6 +151,7 @@
           You choose this before paying ("Renew automatically", ticked by default) and can turn it off anytime in the app; that removes your saved card.
           If a renewal can't go through, for example because there isn't enough money on the card, the app tries again later and you can also pay yourself.
           Bank transfer and USSD payments don't renew by themselves.</p>
+        <p><b>On Android:</b> you pay for 1 month at a time, and it doesn't renew by itself. The longer plans are in the Windows app.</p>
       </details>
       <details>
         <summary>Who runs Swift Cipher?</summary>
@@ -180,8 +198,27 @@
     var ua = navigator.userAgent;
     var cta = document.querySelector('.cta');
     var note = document.getElementById('platformNote');
+    var android = /Android/.test(ua);
+    // Facebook, Instagram, TikTok and similar apps open links in their own small browser.
+    var inApp = /FBAN|FBAV|FB_IAB|Instagram|BytedanceWebview|musical_ly|; wv\)/.test(ua);
+    if (android) {
+      document.documentElement.classList.add('is-android');
+      if (inApp) {
+        document.documentElement.classList.add('in-app');
+        document.getElementById('openInChrome').hidden = false;
+        document.getElementById('btnChrome').href =
+          'intent://' + location.host + location.pathname + '#Intent;scheme=https;package=com.android.chrome;end';
+      }
+      document.getElementById('btnAndroid').addEventListener('click', function () {
+        var steps = document.getElementById('nextSteps');
+        steps.hidden = false;
+        steps.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
     if (/iPhone|iPad|iPod/.test(ua)) {
-      note.textContent = 'Swift Cipher isn\u2019t available for iPhone yet. Open this page on Android or Windows.';
+      document.documentElement.classList.add('is-ios');
+      note.textContent = 'Swift Cipher isn\u2019t available for iPhone yet. It works on Android phones and Windows computers.';
+      cta.parentNode.insertBefore(note, cta);
     } else if (/Macintosh/.test(ua)) {
       note.textContent = 'A Mac version isn\u2019t available yet. Available for Windows and Android.';
     } else if (/Windows/.test(ua)) {
