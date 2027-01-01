@@ -1,0 +1,21 @@
+-- Swift Cipher: no internet-connection limit on free downloads
+--
+-- Every new person gets their 7 free downloads, whatever network they use. The connection check
+-- (3 new free trials per internet connection) turned real first-time users away: MTN, Airtel and
+-- Glo put many customers behind one shared internet address, so to the server they looked like
+-- one connection.
+--
+-- It is switched off by making the number too big to ever reach. Nothing else changes. What still
+-- stops free-download cheating:
+--   * one free trial per phone or computer, for good (hardware IDs; a 2nd account on the same
+--     device gets 0, and new emails, reinstalling or signing out don't help);
+--   * extra Windows IDs (disk, BIOS and motherboard serials) catch faked machine IDs;
+--   * none on virtual machines, emulators or rooted phones;
+--   * 7 free downloads in total per person, never reset.
+-- People who were refused because of their connection get their 7 the next time they open the
+-- app (their free trial is checked again then).
+--
+-- To switch the connection check back on later:  update public.trial_rules set per_network_total = 3;
+-- Run after 20270101000000_auto_renew.sql. Safe to run more than once.
+
+update public.trial_rules set per_network_total = 2147483647;
